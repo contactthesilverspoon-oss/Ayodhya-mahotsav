@@ -1,0 +1,66 @@
+import type { Server } from 'node:http';
+import { createApp } from './app.js';
+import {
+  connectDatabase,
+  disconnectDatabase,
+  getDatabaseHealth,
+} from './config/database.js';
+import { loadEnv } from './config/env.js';
+import { getOrCreateEventConfig } from './services/event.service.js';
+import { logEvent } from './utils/logger.js';
+
+async function bootstrap(): Promise<void> {
+  const env = loadEnv();
+  const app = createApp(env);
+
+  await connectDatabase(env.mongodbUri, env.mongodbDbName);
+
+  if (getDatabaseHealth().status === 'connected') {
+    await getOrCreateEventConfig(env);
+  }
+
+  const server: Server = app.listen(env.port, () => {
+    logEvent('info', 'SERVER_LISTENING', {
+      port: env.port,
+      nodeEnv: env.nodeEnv,
+    });
+  });
+
+  let isShuttingDown = false;
+
+  const shutdown = (signal: string) => {
+    if (isShuttingDown) {
+      return;
+    }
+    isShuttingDown = true;
+    console.info(`[server] Received ${signal}, shutting down gracefully...`);
+
+    const forceExitTimer = setTimeout(() => {
+      console.error('[server] Forced shutdown after 10s timeout');
+      process.exit(1);
+    }, 10_000);
+    forceExitTimer.unref();
+
+    server.close(async (closeErr) => {
+      if (closeErr) {
+        console.error(`[server] Error closing HTTP server: ${closeErr.message}`);
+      }
+      try {
+        await disconnectDatabase();
+      } catch (dbErr) {
+        const msg = dbErr instanceof Error ? dbErr.message : 'Unknown error';
+        console.error(`[server] Error disconnecting database: ${msg}`);
+      }
+      process.exit(closeErr ? 1 : 0);
+    });
+  };
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+}
+
+bootstrap().catch((err) => {
+  const message = err instanceof Error ? err.message : 'Unknown startup error';
+  console.error(`[server] Fatal startup error: ${message}`);
+  process.exit(1);
+});

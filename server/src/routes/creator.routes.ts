@@ -1,0 +1,81 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import type { AppEnv } from '../config/env.js';
+import { createAuthRateLimiter } from '../middleware/security.js';
+import {
+  redeemCodeAndRegisterInfluencer,
+  verifyCodeAvailability,
+} from '../services/accessCode.service.js';
+
+const validateCodeSchema = z.object({
+  accessCode: z.string().trim().min(8).max(64),
+});
+
+const registerCreatorSchema = z.object({
+  fullName: z.string().trim().min(2).max(120),
+  profilePhotoUrl: z
+    .string()
+    .trim()
+    .url()
+    .max(512)
+    .refine((val) => val.startsWith('https://'), {
+      message: 'Profile photo URL must use HTTPS.',
+    }),
+  profilePhotoPublicId: z.string().trim().max(256).optional(),
+  instagramUrl: z.string().trim().url().max(300),
+  email: z.string().trim().email().max(254),
+  phone: z
+    .string()
+    .trim()
+    .min(7)
+    .max(20)
+    .refine((val) => val.replace(/\D/g, '').length >= 10, {
+      message: 'Phone number must include at least 10 digits.',
+    }),
+  bio: z.string().trim().max(500).optional(),
+  accessCode: z.string().trim().min(8).max(64),
+});
+
+export function createCreatorRouter(env: AppEnv): Router {
+  const router = Router();
+  const codeLimiter = createAuthRateLimiter();
+
+  router.post('/validate-code', codeLimiter, async (req, res, next) => {
+    try {
+      const parsed = validateCodeSchema.parse(req.body);
+      const status = await verifyCodeAvailability(env, parsed.accessCode);
+      res.json({
+        ok: true,
+        ...status,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/register', codeLimiter, async (req, res, next) => {
+    try {
+      const parsed = registerCreatorSchema.parse(req.body);
+      const influencer = await redeemCodeAndRegisterInfluencer({
+        env,
+        input: parsed,
+        ipHash: req.ipHash ?? null,
+      });
+
+      res.status(201).json({
+        ok: true,
+        registration: {
+          id: influencer._id.toString(),
+          fullName: influencer.fullName,
+          approvalStatus: influencer.approvalStatus,
+          message:
+            'Registration submitted successfully. Your public voting link will be activated after administrator review.',
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  return router;
+}

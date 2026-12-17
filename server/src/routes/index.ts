@@ -1,0 +1,30 @@
+import { Router } from 'express';
+import type { AppEnv } from '../config/env.js';
+import type { GoogleTokenVerifier } from '../services/googleAuth.service.js';
+import type { TurnstileVerifier } from '../services/turnstile.service.js';
+import { createAdminRouter } from './admin.routes.js';
+import { createAuthRouter } from './auth.routes.js';
+import { createCreatorRouter } from './creator.routes.js';
+import { createEventRouter } from './event.routes.js';
+import { createHealthRouter } from './health.routes.js';
+import { createPublicAndVotingRouter } from './public.routes.js';
+import { createStaffRouter } from './staff.routes.js';
+
+export interface ApiRouterDeps {
+  googleTokenVerifier: GoogleTokenVerifier;
+  turnstileVerifier: TurnstileVerifier;
+}
+
+export function createApiRouter(env: AppEnv, deps: ApiRouterDeps): Router {
+  const router = Router();
+
+  router.use('/', createHealthRouter(env));
+  router.use('/auth', createAuthRouter(env, deps.googleTokenVerifier));
+  router.use('/event', createEventRouter(env));
+  router.use('/staff', createStaffRouter(env));
+  router.use('/admin', createAdminRouter(env));
+  router.use('/creators', createCreatorRouter(env));
+  router.use('/', createPublicAndVotingRouter(env, deps.turnstileVerifier));
+
+  return router;
+}

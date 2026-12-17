@@ -1,0 +1,135 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import type { AppEnv } from '../config/env.js';
+import { requireVoterAuth } from '../middleware/auth.js';
+import { AppError } from '../middleware/errorHandler.js';
+import { createVoteRateLimiter } from '../middleware/security.js';
+import { Influencer } from '../models/Influencer.js';
+import { resolveOrIssueInstallCookie } from '../services/deviceRisk.service.js';
+import { getEventStatusSnapshot } from '../services/event.service.js';
+import type { TurnstileVerifier } from '../services/turnstile.service.js';
+import { submitVote } from '../services/vote.service.js';
+
+const submitVoteSchema = z.object({
+  influencerSlug: z.string().trim().min(2).max(80),
+  turnstileToken: z.string().trim().min(5).max(4096),
+  clientSignals: z
+    .object({
+      timezone: z.string().trim().max(64).optional(),
+      language: z.string().trim().max(32).optional(),
+      platform: z.string().trim().max(48).optional(),
+      screenBucket: z.string().trim().max(32).optional(),
+    })
+    .optional(),
+});
+
+export function createPublicAndVotingRouter(
+  env: AppEnv,
+  turnstileVerifier: TurnstileVerifier
+): Router {
+  const router = Router();
+  const voteLimiter = createVoteRateLimiter();
+
+  // Single approved influencer lookup only (NO public influencer directory).
+  router.get('/public/influencers/:slug', async (req, res, next) => {
+    try {
+      const slug = String(req.params.slug ?? '').trim().toLowerCase();
+      const influencer = await Influencer.findOne({
+        slug,
+        approvalStatus: 'approved',
+        isActive: true,
+        publicLinkActive: true,
+      })
+        .select('slug fullName profilePhotoUrl instagramUrl bio')
+        .lean();
+
+      if (!influencer) {
+        throw new AppError(
+          'Influencer profile not found or not currently open for voting.',
+          404,
+          'INFLUENCER_NOT_FOUND'
+        );
+      }
+
+      const event = await getEventStatusSnapshot(env);
+
+      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+      res.json({
+        ok: true,
+        influencer: {
+          slug: influencer.slug,
+          fullName: influencer.fullName,
+          profilePhotoUrl: influencer.profilePhotoUrl,
+          instagramUrl: influencer.instagramUrl,
+          bio: influencer.bio,
+        },
+        event: {
+          eventName: event.eventName,
+          votingStatus: event.votingStatus,
+          startAt: event.startAt,
+          endAt: event.endAt,
+          timezone: event.timezone,
+          pauseReason: event.pauseReason,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/voter/device-context', (req, res) => {
+    resolveOrIssueInstallCookie(req, res, env);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true });
+  });
+
+  router.post(
+    '/votes',
+    voteLimiter,
+    requireVoterAuth(env),
+    async (req, res, next) => {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const parsed = submitVoteSchema.parse(req.body);
+        const installContext = resolveOrIssueInstallCookie(req, res, env);
+
+        const clientSignals = parsed.clientSignals
+          ? {
+              ...(parsed.clientSignals.timezone
+                ? { timezone: parsed.clientSignals.timezone }
+                : {}),
+              ...(parsed.clientSignals.language
+                ? { language: parsed.clientSignals.language }
+                : {}),
+              ...(parsed.clientSignals.platform
+                ? { platform: parsed.clientSignals.platform }
+                : {}),
+              ...(parsed.clientSignals.screenBucket
+                ? { screenBucket: parsed.clientSignals.screenBucket }
+                : {}),
+            }
+          : undefined;
+
+        const result = await submitVote({
+          env,
+          voter: req.voter!,
+          influencerSlug: parsed.influencerSlug,
+          turnstileToken: parsed.turnstileToken,
+          remoteIp: req.ip || 'unknown',
+          installContext,
+          ...(clientSignals ? { clientSignals } : {}),
+          turnstileVerifier,
+        });
+
+        res.status(201).json({
+          ok: true,
+          vote: result,
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  return router;
+}
