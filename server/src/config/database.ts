@@ -1,4 +1,4 @@
-import mongoose from 'mongoose';
+import mongoose, { type ConnectOptions } from 'mongoose';
 
 export type DatabaseStatus =
   | 'unconfigured'
@@ -24,17 +24,23 @@ function attachConnectionListeners(): void {
     return;
   }
 
-  mongoose.connection.on('connected', () => {
+  const connection = mongoose.connection;
+
+  connection.on('connected', () => {
     console.info('[db] MongoDB connection established');
   });
 
-  mongoose.connection.on('disconnected', () => {
+  connection.on('disconnected', () => {
     console.warn('[db] MongoDB disconnected');
   });
 
-  mongoose.connection.on('error', (err: Error) => {
+  connection.on('error', (err: unknown) => {
     // Log only error name/message to ensure connection URI or credentials never leak.
-    console.error(`[db] MongoDB error (${err.name}): ${err.message}`);
+    if (err instanceof Error) {
+      console.error(`[db] MongoDB error (${err.name}): ${err.message}`);
+    } else {
+      console.error('[db] MongoDB error: Unknown connection error');
+    }
   });
 
   listenersAttached = true;
@@ -55,12 +61,14 @@ export async function connectDatabase(
   isUriConfigured = true;
   attachConnectionListeners();
 
+  const connectOptions: ConnectOptions = {
+    dbName,
+    serverSelectionTimeoutMS: 5000,
+    maxPoolSize: 10,
+  };
+
   try {
-    await mongoose.connect(mongodbUri, {
-      dbName,
-      serverSelectionTimeoutMS: 5000,
-      maxPoolSize: 10,
-    });
+    await mongoose.connect(mongodbUri, connectOptions);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown connection failure';
     console.error(`[db] Initial MongoDB connection failed: ${message}`);

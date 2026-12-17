@@ -92,6 +92,13 @@ npm run build
 npm run dev            # Development server on http://localhost:5000
 ```
 
+#### Render Production Deployment Settings (`server/`)
+When deploying on Render with `NODE_ENV=production` set in environment variables, `npm install` omits `devDependencies` (`typescript` and `@types/*`) unless `--include=dev` is passed during build:
+- **Root Directory:** `server`
+- **Build Command:** `npm ci --include=dev && npm run build` (or `npm install --include=dev && npm run build`)
+- **Start Command:** `npm start` (`node dist/server.js`)
+- **Health Check Path:** `/api/health`
+
 ### Frontend (`client/`)
 ```bash
 cd client

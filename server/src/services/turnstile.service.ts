@@ -1,3 +1,4 @@
+import { clearTimeout, setTimeout } from 'node:timers';
 import { AppError } from '../middleware/errorHandler.js';
 
 export interface TurnstileVerifier {
@@ -29,7 +30,7 @@ export class CloudflareTurnstileVerifier implements TurnstileVerifier {
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
+    const timeout: NodeJS.Timeout = setTimeout(() => controller.abort(), 5000);
 
     try {
       const response = await fetch(

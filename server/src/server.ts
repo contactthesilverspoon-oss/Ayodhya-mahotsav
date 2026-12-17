@@ -1,4 +1,5 @@
 import type { Server } from 'node:http';
+import { setTimeout } from 'node:timers';
 import { createApp } from './app.js';
 import {
   connectDatabase,
@@ -35,7 +36,7 @@ async function bootstrap(): Promise<void> {
     isShuttingDown = true;
     console.info(`[server] Received ${signal}, shutting down gracefully...`);
 
-    const forceExitTimer = setTimeout(() => {
+    const forceExitTimer: NodeJS.Timeout = setTimeout(() => {
       console.error('[server] Forced shutdown after 10s timeout');
       process.exit(1);
     }, 10_000);

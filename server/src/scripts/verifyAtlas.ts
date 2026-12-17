@@ -243,12 +243,15 @@ async function verifyAtlas(): Promise<void> {
     await new Promise<void>((resolve) => httpServer!.once('listening', resolve));
     const addr = httpServer.address() as AddressInfo;
     const resp = await fetch(`http://127.0.0.1:${addr.port}/api/health`);
-    const healthJson = await resp.json();
+    const healthJson = (await resp.json()) as {
+      ok?: boolean;
+      database?: { status?: string };
+    };
 
     console.info(
       `[atlas-verify] /api/health HTTP=${resp.status} body=${JSON.stringify(healthJson)}`
     );
-    if (resp.status !== 200 || !healthJson?.ok || healthJson?.database?.status !== 'connected') {
+    if (resp.status !== 200 || !healthJson.ok || healthJson.database?.status !== 'connected') {
       throw new Error('/api/health did not return healthy 200 status with connected database.');
     }
   } catch (err) {
