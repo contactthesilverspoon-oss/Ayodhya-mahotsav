@@ -73,7 +73,10 @@ export async function submitVote(params: SubmitVoteParams) {
 
   // 2. Verify target influencer is approved, active, and publicly voteable.
   const normalizedSlug = influencerSlug.trim().toLowerCase();
-  const influencer = await Influencer.findOne({ slug: normalizedSlug }).lean();
+  const influencer = await Influencer.findOne({
+    slug: normalizedSlug,
+    deletedAt: null,
+  }).lean();
 
   if (!influencer) {
     throw new AppError('Influencer profile not found.', 404, 'INFLUENCER_NOT_FOUND');
@@ -190,6 +193,7 @@ export async function submitVote(params: SubmitVoteParams) {
           approvalStatus: 'approved',
           isActive: true,
           publicLinkActive: true,
+          deletedAt: null,
         },
         { $inc: { voteCount: 1 } },
         { returnDocument: 'after', session }

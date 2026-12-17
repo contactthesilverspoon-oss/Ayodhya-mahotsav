@@ -39,6 +39,7 @@ export function createPublicAndVotingRouter(
         approvalStatus: 'approved',
         isActive: true,
         publicLinkActive: true,
+        deletedAt: null,
       })
         .select('slug fullName profilePhotoUrl instagramUrl bio')
         .lean();

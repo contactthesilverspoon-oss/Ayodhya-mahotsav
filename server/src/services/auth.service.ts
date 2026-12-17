@@ -139,7 +139,9 @@ export async function loginStaff(params: {
   const admin = await Admin.findOne({ email: normalizedEmail }).select('+passwordHash');
   const mediator = admin
     ? null
-    : await Mediator.findOne({ email: normalizedEmail }).select('+passwordHash');
+    : await Mediator.findOne({ email: normalizedEmail, deletedAt: null }).select(
+        '+passwordHash'
+      );
 
   const account = admin ?? mediator;
   const role: StaffRole = admin ? 'admin' : 'mediator';

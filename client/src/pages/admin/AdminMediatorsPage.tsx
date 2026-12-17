@@ -71,10 +71,19 @@ export function AdminMediatorsPage() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  // Confirm status toggle
+  // Confirm status toggle / archive
   const [confirmTarget, setConfirmTarget] = useState<MediatorItem | null>(null);
   const [toggling, setToggling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Edit mediator modal
+  const [editTarget, setEditTarget] = useState<MediatorItem | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editPassword, setEditPassword] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   // Activity drawer
   const [activityLoading, setActivityLoading] = useState(false);
@@ -166,6 +175,36 @@ export function AdminMediatorsPage() {
       setConfirmTarget(null);
     } finally {
       setToggling(false);
+    }
+  };
+
+  const openEditModal = (m: MediatorItem) => {
+    setEditTarget(m);
+    setEditName(m.name);
+    setEditEmail(m.email);
+    setEditPhone(m.phone ?? '');
+    setEditPassword('');
+    setEditError(null);
+  };
+
+  const handleSaveEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editTarget || savingEdit) return;
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      await apiClient.patch(`/admin/mediators/${editTarget.id}`, {
+        name: editName.trim(),
+        email: editEmail.trim(),
+        phone: editPhone.trim() ? editPhone.trim() : null,
+        ...(editPassword.length >= 10 ? { password: editPassword } : {}),
+      });
+      setEditTarget(null);
+      await loadMediators();
+    } catch (err) {
+      setEditError(getApiErrorMessage(err, 'Failed to update mediator.'));
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -389,6 +428,13 @@ export function AdminMediatorsPage() {
                       <div className="inline-flex gap-2">
                         <button
                           type="button"
+                          onClick={() => openEditModal(m)}
+                          className="rounded-md border border-[#E5D8C0] px-2.5 py-1 text-xs font-semibold text-[#1F1A17] hover:bg-[#F3ECDE]"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => void openActivity(m.id)}
                           className="rounded-md border border-[#E5D8C0] px-2.5 py-1 text-xs font-semibold text-[#1F1A17] hover:bg-[#F3ECDE]"
                         >
@@ -516,6 +562,89 @@ export function AdminMediatorsPage() {
               </div>
             ) : null}
           </div>
+        </div>
+      ) : null}
+
+      {/* Edit Mediator Modal */}
+      {editTarget ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1F1A17]/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => void handleSaveEdit(e)}
+            className="w-full max-w-md space-y-4 rounded-xl border border-[#E5D8C0] bg-[#FAF6EE] p-6 shadow-xl"
+          >
+            <h2 className="font-display text-2xl font-bold text-[#1F1A17]">
+              Edit Mediator
+            </h2>
+            {editError ? <ErrorBanner message={editError} /> : null}
+            <div>
+              <label className="block text-xs font-semibold uppercase text-[#4A4039]">
+                Name
+              </label>
+              <input
+                type="text"
+                required
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#E5D8C0] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-[#4A4039]">
+                Email
+              </label>
+              <input
+                type="email"
+                required
+                value={editEmail}
+                onChange={(e) => setEditEmail(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#E5D8C0] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-[#4A4039]">
+                Phone
+              </label>
+              <input
+                type="tel"
+                value={editPhone}
+                onChange={(e) => setEditPhone(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#E5D8C0] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase text-[#4A4039]">
+                Reset Password (Optional, min 10 chars)
+              </label>
+              <input
+                type="password"
+                minLength={10}
+                value={editPassword}
+                onChange={(e) => setEditPassword(e.target.value)}
+                placeholder="Leave blank to keep existing"
+                className="mt-1 w-full rounded-lg border border-[#E5D8C0] bg-white px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditTarget(null)}
+                className="rounded-md border border-[#E5D8C0] bg-white px-4 py-2 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="rounded-md bg-[#1F1A17] px-4 py-2 text-xs font-semibold text-[#FAF6EE]"
+              >
+                {savingEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
         </div>
       ) : null}
 

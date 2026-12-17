@@ -63,7 +63,13 @@ export function createStaffRouter(env: AppEnv): Router {
       const issuedByIdParam =
         typeof req.query.issuedById === 'string' ? req.query.issuedById.trim() : '';
 
+      const includeDeleted =
+        req.staffUser?.role === 'admin' && req.query.includeDeleted === 'true';
+
       const filter: Record<string, unknown> = {};
+      if (!includeDeleted) {
+        filter.deletedAt = null;
+      }
 
       if (statusParam === 'active') {
         filter.status = 'active';
@@ -117,6 +123,7 @@ export function createStaffRouter(env: AppEnv): Router {
             redeemedAt: item.redeemedAt ? item.redeemedAt.toISOString() : null,
             revokedAt: item.revokedAt ? item.revokedAt.toISOString() : null,
             notes: item.notes,
+            deletedAt: item.deletedAt ? item.deletedAt.toISOString() : null,
             createdAt: item.createdAt.toISOString(),
           };
         }),
@@ -167,7 +174,13 @@ export function createStaffRouter(env: AppEnv): Router {
       const searchParam =
         typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
+      const includeDeleted =
+        req.staffUser?.role === 'admin' && req.query.includeDeleted === 'true';
+
       const filter: Record<string, unknown> = {};
+      if (!includeDeleted) {
+        filter.deletedAt = null;
+      }
       if (status) {
         filter.approvalStatus = status;
       }
@@ -235,6 +248,7 @@ export function createStaffRouter(env: AppEnv): Router {
                 }
               : null,
             codeLast4: code?.codeLast4 ?? null,
+            deletedAt: item.deletedAt ? item.deletedAt.toISOString() : null,
             createdAt: item.createdAt.toISOString(),
           };
         }),

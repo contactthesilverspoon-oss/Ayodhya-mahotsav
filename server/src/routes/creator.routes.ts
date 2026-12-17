@@ -6,6 +6,7 @@ import {
   redeemCodeAndRegisterInfluencer,
   verifyCodeAvailability,
 } from '../services/accessCode.service.js';
+import { createCloudinaryUploadSignature } from '../services/cloudinary.service.js';
 
 const validateCodeSchema = z.object({
   accessCode: z.string().trim().min(8).max(64),
@@ -47,6 +48,20 @@ export function createCreatorRouter(env: AppEnv): Router {
       res.json({
         ok: true,
         ...status,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/upload-signature', codeLimiter, async (req, res, next) => {
+    try {
+      const parsed = validateCodeSchema.parse(req.body);
+      await verifyCodeAvailability(env, parsed.accessCode);
+      const uploadParams = createCloudinaryUploadSignature(env);
+      res.json({
+        ok: true,
+        upload: uploadParams,
       });
     } catch (err) {
       next(err);

@@ -20,6 +20,9 @@ export interface IInfluencer extends Document {
   isActive: boolean;
   publicLinkActive: boolean;
   voteCount: number;
+  deletedAt: Date | null;
+  deletedByAdminId: Types.ObjectId | null;
+  deleteReason: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -124,6 +127,21 @@ const influencerSchema = new Schema<IInfluencer>(
       min: 0,
       required: true,
     },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+    deletedByAdminId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Admin',
+      default: null,
+    },
+    deleteReason: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 300,
+    },
   },
   {
     timestamps: true,
@@ -134,5 +152,6 @@ const influencerSchema = new Schema<IInfluencer>(
 influencerSchema.index({ approvalStatus: 1, isActive: 1, publicLinkActive: 1 });
 influencerSchema.index({ email: 1 });
 influencerSchema.index({ createdAt: -1 });
+influencerSchema.index({ deletedAt: 1 });
 
 export const Influencer = mongoose.model<IInfluencer>('Influencer', influencerSchema);

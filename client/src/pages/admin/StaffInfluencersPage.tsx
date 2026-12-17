@@ -8,6 +8,7 @@ import {
   TableSkeleton,
 } from '../../components/admin/StateViews';
 import { StatusBadge } from '../../components/admin/StatusBadge';
+import { clientEnv } from '../../config/env';
 import { useStaffAuth } from '../../context/StaffAuthContext';
 import {
   apiClient,
@@ -107,6 +108,7 @@ export function StaffInfluencersPage() {
     | { type: 'reject' }
     | { type: 'toggleLink'; nextValue: boolean }
     | { type: 'toggleActive'; nextValue: boolean }
+    | { type: 'softDelete'; affectedCount: number }
     | null
   >(null);
   const [mutating, setMutating] = useState(false);
@@ -213,6 +215,18 @@ export function StaffInfluencersPage() {
         await apiClient.patch(`/admin/influencers/${detail.id}`, {
           isActive: confirmAction.nextValue,
         });
+      } else if (confirmAction.type === 'softDelete') {
+        await apiClient.post('/admin/deletions/execute', {
+          resource: 'influencers',
+          mode: 'soft',
+          confirmCount: confirmAction.affectedCount,
+          reason: `Participant ${detail.fullName} archived from management view`,
+          filter: { ids: [detail.id] },
+        });
+        setConfirmAction(null);
+        setDetail(null);
+        await loadInfluencers();
+        return;
       }
 
       setConfirmAction(null);
@@ -231,24 +245,36 @@ export function StaffInfluencersPage() {
     setSearchParams(tab === 'pending' ? {} : { status: tab });
   };
 
-  const approvedVotingSlug =
+  const votingUrl =
     detail && detail.approvalStatus === 'approved' && detail.isActive && detail.publicLinkActive
-      ? detail.slug
+      ? `${window.location.origin}/vote/${detail.slug}`
       : null;
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-[#E5D8C0] pb-5">
-        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#B4431F]">
-          {isAdmin ? 'Creator Moderation & Public Links' : 'Creator Submissions (Read-Only)'}
-        </p>
-        <h1 className="mt-1 font-display text-3xl font-bold text-[#1F1A17]">
-          Influencer Management
-        </h1>
-        <p className="mt-1 text-sm text-[#5A4F46]">
-          Review creator registrations. Public voting links activate exclusively for
-          administrator-approved and active creators—never in a public directory.
-        </p>
+      <div className="flex flex-col justify-between gap-4 border-b border-[#E5D8C0] pb-5 sm:flex-row sm:items-end">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#B4431F]">
+            {isAdmin ? 'Participant Moderation & Voting Links' : 'Participant Submissions (Read-Only)'}
+          </p>
+          <h1 className="mt-1 font-display text-3xl font-bold text-[#1F1A17]">
+            Participant Management
+          </h1>
+          <p className="mt-1 text-sm text-[#5A4F46]">
+            Review participant registrations. Unique voting links (`/vote/:slug`) activate
+            exclusively for administrator-approved and active participants—never in a public directory.
+          </p>
+        </div>
+        {isAdmin ? (
+          <a
+            href={`${clientEnv.apiBaseUrl}/admin/exports/download?dataset=participants&format=csv`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="shrink-0 rounded-lg border border-[#E5D8C0] bg-white px-4 py-2 text-xs font-semibold uppercase tracking-wider text-[#1F1A17] hover:bg-[#F3ECDE]"
+          >
+            Download CSV
+          </a>
+        ) : null}
       </div>
 
       {/* Tabs */}
@@ -483,36 +509,31 @@ export function StaffInfluencersPage() {
                   </div>
                 </div>
 
-                {/* Approved Voting API Slug Box */}
+                {/* Unique Participant Voting Link Box */}
                 <div className="rounded-xl border border-[#E5D8C0] bg-white p-4 text-xs">
                   <p className="font-semibold uppercase tracking-wider text-[#5A4F46]">
-                    Approved Voting Slug &amp; API Reference
+                    Unique Participant Voting Link
                   </p>
-                  {approvedVotingSlug ? (
-                    <div className="mt-2 space-y-2">
-                      <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
-                        <code className="truncate rounded bg-[#F3ECDE] px-2.5 py-1.5 text-[#1F1A17]">
-                          {approvedVotingSlug}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await navigator.clipboard.writeText(approvedVotingSlug);
-                            setCopiedLink(true);
-                          }}
-                          className="shrink-0 rounded-md bg-[#1F1A17] px-3 py-1.5 font-semibold text-[#FAF6EE]"
-                        >
-                          {copiedLink ? 'Copied!' : 'Copy Slug'}
-                        </button>
-                      </div>
-                      <p className="text-[11px] text-[#75685D]">
-                        External voting endpoint: <code>GET /api/public/influencers/{approvedVotingSlug}</code>
-                      </p>
+                  {votingUrl ? (
+                    <div className="mt-2 flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+                      <code className="truncate rounded bg-[#F3ECDE] px-2.5 py-1.5 text-[#1F1A17]">
+                        {votingUrl}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(votingUrl);
+                          setCopiedLink(true);
+                        }}
+                        className="shrink-0 rounded-md bg-[#1F1A17] px-3 py-1.5 font-semibold text-[#FAF6EE]"
+                      >
+                        {copiedLink ? 'Copied!' : 'Copy Link'}
+                      </button>
                     </div>
                   ) : (
                     <p className="mt-1 text-[#75685D]">
-                      Voting eligibility is inactive. Only approved, active creators with
-                      an active voting status can receive votes through the voting API.
+                      Voting link is inactive. Only approved, active participants with an
+                      enabled voting link have a working `/vote/:slug` page.
                     </p>
                   )}
                 </div>
@@ -707,6 +728,32 @@ export function StaffInfluencersPage() {
                       >
                         {detail.isActive ? 'Deactivate Creator' : 'Reactivate Creator'}
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setActionError(null);
+                          try {
+                            const prevRes = await apiClient.post<{
+                              ok: boolean;
+                              preview: { affectedCount: number };
+                            }>('/admin/deletions/preview', {
+                              resource: 'influencers',
+                              mode: 'soft',
+                              filter: { ids: [detail.id] },
+                            });
+                            setConfirmAction({
+                              type: 'softDelete',
+                              affectedCount: prevRes.data.preview.affectedCount,
+                            });
+                          } catch (err) {
+                            setActionError(getApiErrorMessage(err));
+                          }
+                        }}
+                        className="rounded-lg border border-red-300 bg-white px-4 py-2 text-xs font-semibold uppercase tracking-wider text-[#8E3012] hover:bg-red-50"
+                      >
+                        Archive Record
+                      </button>
                     </div>
                   </div>
                 ) : null}
@@ -723,24 +770,29 @@ export function StaffInfluencersPage() {
             ? 'Approve Creator Profile?'
             : confirmAction?.type === 'reject'
               ? 'Reject Creator Registration?'
-              : confirmAction?.type === 'toggleLink'
-                ? confirmAction.nextValue
-                  ? 'Activate Public Voting Link?'
-                  : 'Revoke Public Voting Link?'
-                : confirmAction?.nextValue
-                  ? 'Reactivate Creator?'
-                  : 'Deactivate Creator?'
+              : confirmAction?.type === 'softDelete'
+                ? `Archive ${confirmAction.affectedCount} Participant Record?`
+                : confirmAction?.type === 'toggleLink'
+                  ? confirmAction.nextValue
+                    ? 'Activate Public Voting Link?'
+                    : 'Revoke Public Voting Link?'
+                  : confirmAction?.nextValue
+                    ? 'Reactivate Creator?'
+                    : 'Deactivate Creator?'
         }
         description={
           confirmAction?.type === 'approve'
-            ? `Approving ${detail?.fullName} activates their unique shareable voting link (/vote/${detail?.slug}).`
+            ? `Approving ${detail?.fullName} activates their unique voting link (/vote/${detail?.slug}).`
             : confirmAction?.type === 'reject'
-              ? `Rejecting ${detail?.fullName} keeps their public voting link disabled and records your rejection reason.`
-              : `Confirm changing the status for ${detail?.fullName}. This action is recorded in audit logs.`
+              ? `Rejecting ${detail?.fullName} keeps their voting link disabled and records your rejection reason.`
+              : confirmAction?.type === 'softDelete'
+                ? `Soft-deleting ${detail?.fullName} removes them from active views and disables voting links while preserving audit logs.`
+                : `Confirm changing the status for ${detail?.fullName}. This action is recorded in audit logs.`
         }
         confirmLabel="Confirm"
         tone={
           confirmAction?.type === 'reject' ||
+          confirmAction?.type === 'softDelete' ||
           (confirmAction?.type === 'toggleLink' && !confirmAction.nextValue) ||
           (confirmAction?.type === 'toggleActive' && !confirmAction.nextValue)
             ? 'danger'

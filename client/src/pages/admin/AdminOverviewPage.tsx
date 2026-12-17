@@ -21,6 +21,9 @@ interface OverviewResponse {
     rejectedRegistrations: number;
     totalVotes: number;
     votesToday: number;
+    totalVoterIdentities: number;
+    duplicateVoteAttempts: number;
+    blockedTurnstileAttempts: number;
     activeMediators: number;
     flaggedDeviceRisks: number;
   };
@@ -113,12 +116,15 @@ export function AdminOverviewPage() {
           {/* Real MongoDB Metrics */}
           <section aria-label="Event metrics" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {[
-              { label: 'Total Influencers', value: data.metrics.totalInfluencers },
-              { label: 'Approved Influencers', value: data.metrics.approvedInfluencers },
+              { label: 'Total Participants', value: data.metrics.totalInfluencers },
+              { label: 'Approved Participants', value: data.metrics.approvedInfluencers },
               { label: 'Pending Registrations', value: data.metrics.pendingRegistrations },
               { label: 'Rejected Registrations', value: data.metrics.rejectedRegistrations },
               { label: 'Total Successful Votes', value: data.metrics.totalVotes },
               { label: 'Votes Received Today (IST)', value: data.metrics.votesToday },
+              { label: 'Verified Voter Identities', value: data.metrics.totalVoterIdentities },
+              { label: 'Duplicate Attempts Blocked', value: data.metrics.duplicateVoteAttempts },
+              { label: 'Turnstile Blocks', value: data.metrics.blockedTurnstileAttempts },
               { label: 'Active Mediators', value: data.metrics.activeMediators },
               { label: 'Flagged Risk Events', value: data.metrics.flaggedDeviceRisks },
             ].map((stat) => (
@@ -163,6 +169,18 @@ export function AdminOverviewPage() {
                   className="rounded-lg border border-[#E5D8C0] bg-white px-4 py-3 text-sm font-semibold text-[#1F1A17] hover:border-[#B4431F]"
                 >
                   Manage Mediators &rarr;
+                </Link>
+                <Link
+                  to="/admin/voters"
+                  className="rounded-lg border border-[#E5D8C0] bg-white px-4 py-3 text-sm font-semibold text-[#1F1A17] hover:border-[#B4431F]"
+                >
+                  Voters &amp; Vote Ledger &rarr;
+                </Link>
+                <Link
+                  to="/admin/exports"
+                  className="rounded-lg border border-[#E5D8C0] bg-white px-4 py-3 text-sm font-semibold text-[#1F1A17] hover:border-[#B4431F]"
+                >
+                  Export &amp; Archive Center &rarr;
                 </Link>
                 <Link
                   to="/admin/event"

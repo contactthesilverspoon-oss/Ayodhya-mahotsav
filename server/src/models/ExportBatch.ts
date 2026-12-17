@@ -1,9 +1,23 @@
 import mongoose, { Schema, type Document, type Types } from 'mongoose';
 
+export type ExportReportType =
+  | 'participants'
+  | 'voters'
+  | 'votes'
+  | 'mediators'
+  | 'codes'
+  | 'audit_logs'
+  | 'device_risks'
+  | 'complete_report'
+  | 'complete_votes'
+  | 'influencer_summary'
+  | 'daily_summary'
+  | 'batch_report';
+
 export interface IExportBatch extends Document {
   batchCode: string;
   format: 'csv' | 'xlsx';
-  reportType: 'complete_votes' | 'influencer_summary' | 'daily_summary' | 'batch_report';
+  reportType: ExportReportType;
   recordCount: number;
   batchSizeLimit: number;
   startVoteId: Types.ObjectId | null;
@@ -39,7 +53,20 @@ const exportBatchSchema = new Schema<IExportBatch>(
     },
     reportType: {
       type: String,
-      enum: ['complete_votes', 'influencer_summary', 'daily_summary', 'batch_report'],
+      enum: [
+        'participants',
+        'voters',
+        'votes',
+        'mediators',
+        'codes',
+        'audit_logs',
+        'device_risks',
+        'complete_report',
+        'complete_votes',
+        'influencer_summary',
+        'daily_summary',
+        'batch_report',
+      ],
       required: true,
     },
     recordCount: {

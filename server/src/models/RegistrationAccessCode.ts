@@ -16,6 +16,9 @@ export interface IRegistrationAccessCode extends Document {
   revokedById: Types.ObjectId | null;
   revokedByRole: 'admin' | 'mediator' | null;
   notes: string | null;
+  deletedAt: Date | null;
+  deletedByAdminId: Types.ObjectId | null;
+  deleteReason: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -86,6 +89,21 @@ const registrationAccessCodeSchema = new Schema<IRegistrationAccessCode>(
       trim: true,
       maxlength: 500,
     },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+    deletedByAdminId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Admin',
+      default: null,
+    },
+    deleteReason: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 300,
+    },
   },
   {
     timestamps: true,
@@ -95,6 +113,7 @@ const registrationAccessCodeSchema = new Schema<IRegistrationAccessCode>(
 
 registrationAccessCodeSchema.index({ status: 1, expiresAt: 1 });
 registrationAccessCodeSchema.index({ issuedById: 1, createdAt: -1 });
+registrationAccessCodeSchema.index({ deletedAt: 1 });
 
 export const RegistrationAccessCode = mongoose.model<IRegistrationAccessCode>(
   'RegistrationAccessCode',

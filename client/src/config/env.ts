@@ -1,5 +1,6 @@
 export interface ClientEnv {
   apiBaseUrl: string;
+  googleClientId: string;
   turnstileSiteKey: string;
   cloudinaryCloudName: string;
   eventName: string;
@@ -13,6 +14,7 @@ export function normalizeApiBaseUrl(rawUrl?: string): string {
 
 export const clientEnv: ClientEnv = {
   apiBaseUrl: normalizeApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
+  googleClientId: (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim(),
   turnstileSiteKey: (import.meta.env.VITE_TURNSTILE_SITE_KEY ?? '').trim(),
   cloudinaryCloudName: (import.meta.env.VITE_CLOUDINARY_CLOUD_NAME ?? '').trim(),
   eventName: (import.meta.env.VITE_EVENT_NAME ?? '').trim() || 'Ayodhya Mahotsav',

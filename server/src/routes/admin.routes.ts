@@ -6,16 +6,28 @@ import { requireStaffAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { DeviceRiskRecord } from '../models/DeviceRiskRecord.js';
+import { ExportBatch } from '../models/ExportBatch.js';
 import { Influencer } from '../models/Influencer.js';
 import { Mediator } from '../models/Mediator.js';
 import { RegistrationAccessCode } from '../models/RegistrationAccessCode.js';
 import { Vote } from '../models/Vote.js';
+import { VoterIdentity } from '../models/VoterIdentity.js';
 import { recordAuditLog } from '../services/audit.service.js';
+import {
+  executeDeletion,
+  previewDeletion,
+} from '../services/delete.service.js';
 import {
   getEventStatusSnapshot,
   pauseVoting,
   resumeVoting,
 } from '../services/event.service.js';
+import {
+  createVoteArchiveBatch,
+  resolveArchiveFileForDownload,
+  streamDirectDatasetExport,
+  verifyArchiveBatchFile,
+} from '../services/export.service.js';
 import { resolveStaffActorsByIds } from '../services/staffLookup.service.js';
 import { hashPassword } from '../utils/crypto.js';
 import {
@@ -34,6 +46,42 @@ const createMediatorSchema = z.object({
   email: z.string().trim().email().max(254),
   phone: z.string().trim().min(7).max(20).optional(),
   password: z.string().min(10).max(200),
+});
+
+const updateMediatorSchema = z.object({
+  name: z.string().trim().min(2).max(120).optional(),
+  email: z.string().trim().email().max(254).optional(),
+  phone: z.string().trim().min(7).max(20).nullable().optional(),
+  password: z.string().min(10).max(200).optional(),
+});
+
+const deletionFilterSchema = z
+  .object({
+    ids: z.array(z.string().trim()).max(500).optional(),
+    approvalStatus: z.enum(['pending', 'approved', 'rejected']).optional(),
+    status: z.enum(['active', 'redeemed', 'revoked']).optional(),
+    beforeDate: z.string().trim().optional(),
+  })
+  .optional();
+
+const deletionPreviewSchema = z.object({
+  resource: z.string().trim().min(1).max(40),
+  mode: z.enum(['soft', 'permanent']).default('soft'),
+  filter: deletionFilterSchema,
+});
+
+const deletionExecuteSchema = z.object({
+  resource: z.string().trim().min(1).max(40),
+  mode: z.enum(['soft', 'permanent']).default('soft'),
+  confirmCount: z.number().int().min(1),
+  permanentConfirm: z.string().trim().optional(),
+  reason: z.string().trim().min(3).max(300),
+  filter: deletionFilterSchema,
+});
+
+const createBatchSchema = z.object({
+  format: z.enum(['csv', 'xlsx']).default('csv'),
+  batchSizeLimit: z.coerce.number().int().min(1).max(300000).default(300000),
 });
 
 const rejectInfluencerSchema = z.object({
@@ -85,23 +133,36 @@ export function createAdminRouter(env: AppEnv): Router {
         rejectedCount,
         totalVotes,
         votesToday,
+        totalVoterIdentities,
+        duplicateVoteAttempts,
+        blockedTurnstileAttempts,
         activeMediators,
         flaggedRiskCount,
         eventStatus,
         recentActivity,
         recentRegistrations,
       ] = await Promise.all([
-        Influencer.countDocuments({}),
-        Influencer.countDocuments({ approvalStatus: 'approved' }),
-        Influencer.countDocuments({ approvalStatus: 'pending' }),
-        Influencer.countDocuments({ approvalStatus: 'rejected' }),
-        Vote.countDocuments({}),
-        Vote.countDocuments({ votedAt: mongoose.trusted({ $gte: todayStart }) }),
-        Mediator.countDocuments({ isActive: true }),
+        Influencer.countDocuments({ deletedAt: null }),
+        Influencer.countDocuments({ approvalStatus: 'approved', deletedAt: null }),
+        Influencer.countDocuments({ approvalStatus: 'pending', deletedAt: null }),
+        Influencer.countDocuments({ approvalStatus: 'rejected', deletedAt: null }),
+        Vote.countDocuments({ deletedAt: null }),
+        Vote.countDocuments({
+          deletedAt: null,
+          votedAt: mongoose.trusted({ $gte: todayStart }),
+        }),
+        VoterIdentity.countDocuments({}),
+        AuditLog.countDocuments({
+          action: mongoose.trusted({
+            $in: ['VOTE_REJECTED_DUPLICATE', 'VOTE_REJECTED_CONCURRENT_DUPLICATE'],
+          }),
+        }),
+        AuditLog.countDocuments({ action: 'VOTE_TURNSTILE_FAILED' }),
+        Mediator.countDocuments({ isActive: true, deletedAt: null }),
         DeviceRiskRecord.countDocuments({ action: 'flag' }),
         getEventStatusSnapshot(env),
         AuditLog.find({}).sort({ createdAt: -1 }).limit(12).lean(),
-        Influencer.find({})
+        Influencer.find({ deletedAt: null })
           .sort({ createdAt: -1 })
           .limit(5)
           .select('fullName instagramUrl approvalStatus createdAt')
@@ -123,6 +184,9 @@ export function createAdminRouter(env: AppEnv): Router {
           rejectedRegistrations: rejectedCount,
           totalVotes,
           votesToday,
+          totalVoterIdentities,
+          duplicateVoteAttempts,
+          blockedTurnstileAttempts,
           activeMediators,
           flaggedDeviceRisks: flaggedRiskCount,
         },
@@ -198,7 +262,11 @@ export function createAdminRouter(env: AppEnv): Router {
       const statusParam =
         typeof req.query.status === 'string' ? req.query.status.trim() : '';
 
+      const includeDeleted = req.query.includeDeleted === 'true';
       const filter: Record<string, unknown> = {};
+      if (!includeDeleted) {
+        filter.deletedAt = null;
+      }
       if (statusParam === 'active') {
         filter.isActive = true;
       } else if (statusParam === 'inactive') {
@@ -255,6 +323,7 @@ export function createAdminRouter(env: AppEnv): Router {
             codesGenerated: stats?.totalCodes ?? 0,
             codesRedeemed: stats?.redeemedCodes ?? 0,
             lastLoginAt: m.lastLoginAt ? m.lastLoginAt.toISOString() : null,
+            deletedAt: m.deletedAt ? m.deletedAt.toISOString() : null,
             createdAt: m.createdAt.toISOString(),
           };
         }),
@@ -380,6 +449,76 @@ export function createAdminRouter(env: AppEnv): Router {
     }
   });
 
+  router.patch('/mediators/:id', async (req, res, next) => {
+    try {
+      const id = String(req.params.id ?? '');
+      if (!mongoose.isValidObjectId(id)) {
+        throw new AppError('Invalid mediator ID.', 400, 'INVALID_ID');
+      }
+      const parsed = updateMediatorSchema.parse(req.body);
+      const existing = await Mediator.findOne({ _id: id, deletedAt: null });
+      if (!existing) {
+        throw new AppError('Mediator not found.', 404, 'MEDIATOR_NOT_FOUND');
+      }
+
+      const changedFields: string[] = [];
+      if (parsed.name !== undefined) {
+        existing.name = parsed.name;
+        changedFields.push('name');
+      }
+      if (parsed.email !== undefined) {
+        const nextEmail = normalizeEmail(parsed.email);
+        if (nextEmail !== existing.email) {
+          const emailTaken = await Mediator.exists({ email: nextEmail });
+          if (emailTaken) {
+            throw new AppError(
+              'Another mediator already uses this email.',
+              409,
+              'MEDIATOR_EXISTS'
+            );
+          }
+          existing.email = nextEmail;
+          changedFields.push('email');
+        }
+      }
+      if (parsed.phone !== undefined) {
+        existing.phone = parsed.phone ? normalizePhone(parsed.phone) : null;
+        changedFields.push('phone');
+      }
+      if (parsed.password !== undefined) {
+        existing.passwordHash = await hashPassword(parsed.password);
+        existing.tokenVersion += 1;
+        changedFields.push('password');
+      }
+
+      await existing.save();
+
+      await recordAuditLog({
+        actorId: req.staffUser!.id,
+        actorRole: 'admin',
+        action: 'MEDIATOR_UPDATED',
+        targetType: 'Mediator',
+        targetId: existing._id.toString(),
+        outcome: 'success',
+        metadata: { changedFields },
+        ipHash: req.ipHash ?? null,
+      });
+
+      res.json({
+        ok: true,
+        mediator: {
+          id: existing._id.toString(),
+          name: existing.name,
+          email: existing.email,
+          phone: existing.phone,
+          isActive: existing.isActive,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.patch('/mediators/:id/status', async (req, res, next) => {
     try {
       const id = String(req.params.id ?? '');
@@ -388,8 +527,8 @@ export function createAdminRouter(env: AppEnv): Router {
       }
       const { isActive } = z.object({ isActive: z.boolean() }).parse(req.body);
 
-      const updated = await Mediator.findByIdAndUpdate(
-        id,
+      const updated = await Mediator.findOneAndUpdate(
+        { _id: id, deletedAt: null },
         {
           $set: { isActive },
           ...(isActive ? {} : { $inc: { tokenVersion: 1 } }),
@@ -430,8 +569,8 @@ export function createAdminRouter(env: AppEnv): Router {
         throw new AppError('Invalid influencer ID.', 400, 'INVALID_ID');
       }
 
-      const updated = await Influencer.findByIdAndUpdate(
-        id,
+      const updated = await Influencer.findOneAndUpdate(
+        { _id: id, deletedAt: null },
         {
           $set: {
             approvalStatus: 'approved',
@@ -483,8 +622,8 @@ export function createAdminRouter(env: AppEnv): Router {
       }
       const parsed = rejectInfluencerSchema.parse(req.body);
 
-      const updated = await Influencer.findByIdAndUpdate(
-        id,
+      const updated = await Influencer.findOneAndUpdate(
+        { _id: id, deletedAt: null },
         {
           $set: {
             approvalStatus: 'rejected',
@@ -535,7 +674,7 @@ export function createAdminRouter(env: AppEnv): Router {
       }
       const parsed = updateInfluencerSchema.parse(req.body);
 
-      const existing = await Influencer.findById(id);
+      const existing = await Influencer.findOne({ _id: id, deletedAt: null });
       if (!existing) {
         throw new AppError('Influencer not found.', 404, 'INFLUENCER_NOT_FOUND');
       }
@@ -761,6 +900,356 @@ export function createAdminRouter(env: AppEnv): Router {
           totalPages: Math.max(1, Math.ceil(total / limit)),
         },
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Voter & Vote Management
+  router.get('/votes', async (req, res, next) => {
+    try {
+      const page = Math.max(1, Number(req.query.page ?? 1) || 1);
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 25) || 25));
+      const includeDeleted = req.query.includeDeleted === 'true';
+      const searchParam =
+        typeof req.query.search === 'string' ? req.query.search.trim() : '';
+      const influencerIdParam =
+        typeof req.query.influencerId === 'string' ? req.query.influencerId.trim() : '';
+      const dateFromParam =
+        typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : '';
+      const dateToParam =
+        typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() : '';
+
+      const filter: Record<string, unknown> = {};
+      if (!includeDeleted) {
+        filter.deletedAt = null;
+      }
+
+      if (influencerIdParam && mongoose.isValidObjectId(influencerIdParam)) {
+        filter.influencerId = new mongoose.Types.ObjectId(influencerIdParam);
+      }
+
+      if (dateFromParam || dateToParam) {
+        const range: Record<string, Date> = {};
+        if (dateFromParam) {
+          const from = new Date(dateFromParam);
+          if (!Number.isNaN(from.getTime())) range.$gte = from;
+        }
+        if (dateToParam) {
+          const to = new Date(dateToParam);
+          if (!Number.isNaN(to.getTime())) range.$lte = to;
+        }
+        if (Object.keys(range).length > 0) {
+          filter.votedAt = mongoose.trusted(range);
+        }
+      }
+
+      if (searchParam.length > 0) {
+        if (mongoose.isValidObjectId(searchParam)) {
+          const objId = new mongoose.Types.ObjectId(searchParam);
+          filter.$or = [{ _id: objId }, { voterIdentityId: objId }];
+        } else {
+          const rx = new RegExp(escapeRegExp(searchParam.slice(0, 80)), 'i');
+          filter.$or = [
+            { voterName: rx },
+            { voterEmail: rx },
+            { influencerNameSnapshot: rx },
+          ];
+        }
+      }
+
+      const [items, total, duplicateAttemptCount, participantSummary] = await Promise.all([
+        Vote.find(filter)
+          .sort({ votedAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        Vote.countDocuments(filter),
+        AuditLog.countDocuments({
+          action: mongoose.trusted({
+            $in: ['VOTE_REJECTED_DUPLICATE', 'VOTE_REJECTED_CONCURRENT_DUPLICATE'],
+          }),
+        }),
+        Vote.aggregate<{
+          _id: mongoose.Types.ObjectId;
+          influencerName: string;
+          voteCount: number;
+          latestVoteAt: Date;
+        }>([
+          { $match: { deletedAt: null } },
+          {
+            $group: {
+              _id: '$influencerId',
+              influencerName: { $first: '$influencerNameSnapshot' },
+              voteCount: { $sum: 1 },
+              latestVoteAt: { $max: '$votedAt' },
+            },
+          },
+          { $sort: { voteCount: -1 } },
+          { $limit: 50 },
+        ]),
+      ]);
+
+      res.json({
+        ok: true,
+        items: items.map((v) => ({
+          id: v._id.toString(),
+          voterIdentityId: v.voterIdentityId.toString(),
+          voterName: v.voterName,
+          voterEmail: v.voterEmail,
+          influencerId: v.influencerId.toString(),
+          influencerName: v.influencerNameSnapshot,
+          exportBatchId: v.exportBatchId ? v.exportBatchId.toString() : null,
+          votedAt: v.votedAt.toISOString(),
+          deletedAt: v.deletedAt ? v.deletedAt.toISOString() : null,
+        })),
+        duplicateAttemptCount,
+        participantSummary: participantSummary.map((p) => ({
+          influencerId: p._id.toString(),
+          influencerName: p.influencerName,
+          voteCount: p.voteCount,
+          latestVoteAt: p.latestVoteAt.toISOString(),
+        })),
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/voter-identities', async (req, res, next) => {
+    try {
+      const page = Math.max(1, Number(req.query.page ?? 1) || 1);
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 25) || 25));
+
+      const [items, total] = await Promise.all([
+        VoterIdentity.find({})
+          .sort({ votedAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        VoterIdentity.countDocuments({}),
+      ]);
+
+      res.json({
+        ok: true,
+        items: items.map((idDoc) => ({
+          id: idDoc._id.toString(),
+          protectedSubPrefix: `${idDoc.googleSubHash.slice(0, 12)}...`,
+          hasVoted: idDoc.hasVoted,
+          voteId: idDoc.voteId.toString(),
+          deviceRiskScore: idDoc.deviceRiskScore,
+          votedAt: idDoc.votedAt.toISOString(),
+        })),
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Streaming Exports & Batch Archival
+  router.get('/exports/download', async (req, res, next) => {
+    try {
+      const datasetSchema = z.enum([
+        'participants',
+        'voters',
+        'votes',
+        'mediators',
+        'codes',
+        'audit_logs',
+        'device_risks',
+        'complete_report',
+      ]);
+      const formatSchema = z.enum(['csv', 'xlsx']).default('csv');
+
+      const dataset = datasetSchema.parse(req.query.dataset);
+      const format = formatSchema.parse(req.query.format ?? 'csv');
+      const includeDeleted = req.query.includeDeleted === 'true';
+
+      await streamDirectDatasetExport({
+        dataset,
+        format,
+        includeDeleted,
+        adminId: req.staffUser!.id,
+        ipHash: req.ipHash ?? null,
+        res,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/exports/batches', async (req, res, next) => {
+    try {
+      const page = Math.max(1, Number(req.query.page ?? 1) || 1);
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit ?? 20) || 20));
+
+      const [items, total, unexportedVotes, exportedVotes] = await Promise.all([
+        ExportBatch.find({})
+          .sort({ createdAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        ExportBatch.countDocuments({}),
+        Vote.countDocuments({ exportBatchId: null, deletedAt: null }),
+        Vote.countDocuments({
+          exportBatchId: mongoose.trusted({ $ne: null }),
+          deletedAt: null,
+        }),
+      ]);
+
+      res.json({
+        ok: true,
+        summary: {
+          unexportedVotes,
+          exportedVotes,
+        },
+        items: items.map((b) => ({
+          id: b._id.toString(),
+          batchCode: b.batchCode,
+          format: b.format,
+          reportType: b.reportType,
+          recordCount: b.recordCount,
+          batchSizeLimit: b.batchSizeLimit,
+          status: b.status,
+          verificationStatus: b.verificationStatus,
+          archiveStatus: b.archiveStatus,
+          fileChecksumSha256: b.fileChecksumSha256,
+          startVotedAt: b.startVotedAt ? b.startVotedAt.toISOString() : null,
+          endVotedAt: b.endVotedAt ? b.endVotedAt.toISOString() : null,
+          createdAt: b.createdAt.toISOString(),
+        })),
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/exports/batches', async (req, res, next) => {
+    try {
+      const parsed = createBatchSchema.parse(req.body ?? {});
+      const batch = await createVoteArchiveBatch({
+        adminId: req.staffUser!.id,
+        format: parsed.format,
+        batchSizeLimit: parsed.batchSizeLimit,
+        ipHash: req.ipHash ?? null,
+      });
+
+      res.status(201).json({
+        ok: true,
+        batch: {
+          id: batch._id.toString(),
+          batchCode: batch.batchCode,
+          format: batch.format,
+          recordCount: batch.recordCount,
+          status: batch.status,
+          verificationStatus: batch.verificationStatus,
+          archiveStatus: batch.archiveStatus,
+          fileChecksumSha256: batch.fileChecksumSha256,
+          createdAt: batch.createdAt.toISOString(),
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/exports/batches/:id/download', async (req, res, next) => {
+    try {
+      const id = String(req.params.id ?? '');
+      if (!mongoose.isValidObjectId(id)) {
+        throw new AppError('Invalid batch ID.', 400, 'INVALID_ID');
+      }
+      const batch = await ExportBatch.findById(id).lean();
+      if (!batch || !batch.archiveLocation) {
+        throw new AppError('Export batch not found.', 404, 'BATCH_NOT_FOUND');
+      }
+      const filePath = resolveArchiveFileForDownload(batch.archiveLocation);
+      res.download(filePath, `${batch.batchCode}.${batch.format}`);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/exports/batches/:id/verify', async (req, res, next) => {
+    try {
+      const result = await verifyArchiveBatchFile(String(req.params.id ?? ''));
+      res.json({ ok: true, batch: result });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Safe Two-Step Deletion Controls (VoterIdentity Permanently Protected)
+  router.post('/deletions/preview', async (req, res, next) => {
+    try {
+      const parsed = deletionPreviewSchema.parse(req.body);
+      const filterPayload = parsed.filter
+        ? {
+            ...(parsed.filter.ids ? { ids: parsed.filter.ids } : {}),
+            ...(parsed.filter.approvalStatus
+              ? { approvalStatus: parsed.filter.approvalStatus }
+              : {}),
+            ...(parsed.filter.status ? { status: parsed.filter.status } : {}),
+            ...(parsed.filter.beforeDate
+              ? { beforeDate: parsed.filter.beforeDate }
+              : {}),
+          }
+        : undefined;
+      const preview = await previewDeletion({
+        resource: parsed.resource,
+        mode: parsed.mode,
+        ...(filterPayload ? { filter: filterPayload } : {}),
+      });
+      res.json({ ok: true, preview });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/deletions/execute', async (req, res, next) => {
+    try {
+      const parsed = deletionExecuteSchema.parse(req.body);
+      const filterPayload = parsed.filter
+        ? {
+            ...(parsed.filter.ids ? { ids: parsed.filter.ids } : {}),
+            ...(parsed.filter.approvalStatus
+              ? { approvalStatus: parsed.filter.approvalStatus }
+              : {}),
+            ...(parsed.filter.status ? { status: parsed.filter.status } : {}),
+            ...(parsed.filter.beforeDate
+              ? { beforeDate: parsed.filter.beforeDate }
+              : {}),
+          }
+        : undefined;
+      const result = await executeDeletion({
+        resource: parsed.resource,
+        mode: parsed.mode,
+        confirmCount: parsed.confirmCount,
+        permanentConfirm: parsed.permanentConfirm,
+        reason: parsed.reason,
+        adminId: req.staffUser!.id,
+        ipHash: req.ipHash ?? null,
+        ...(filterPayload ? { filter: filterPayload } : {}),
+      });
+      res.json({ ok: true, result });
     } catch (err) {
       next(err);
     }

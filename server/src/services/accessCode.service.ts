@@ -17,6 +17,7 @@ import {
   slugifyName,
 } from '../utils/sanitize.js';
 import { recordAuditLog } from './audit.service.js';
+import { assertValidProfilePhotoUrl } from './cloudinary.service.js';
 
 export async function createAccessCode(params: {
   env: AppEnv;
@@ -89,7 +90,10 @@ export async function revokeAccessCode(params: {
     throw new AppError('Invalid access code ID.', 400, 'INVALID_ID');
   }
 
-  const existing = await RegistrationAccessCode.findById(params.codeId);
+  const existing = await RegistrationAccessCode.findOne({
+    _id: params.codeId,
+    deletedAt: null,
+  });
   if (!existing) {
     throw new AppError('Access code not found.', 404, 'ACCESS_CODE_NOT_FOUND');
   }
@@ -140,7 +144,10 @@ export async function verifyCodeAvailability(env: AppEnv, plainCode: string) {
   }
 
   const codeHash = hmacSha256(env.accessCodeHmacSecret, normalized);
-  const record = await RegistrationAccessCode.findOne({ codeHash }).lean();
+  const record = await RegistrationAccessCode.findOne({
+    codeHash,
+    deletedAt: null,
+  }).lean();
 
   if (!record) {
     throw new AppError('Invalid registration access code.', 404, 'INVALID_ACCESS_CODE');
@@ -184,6 +191,8 @@ export async function redeemCodeAndRegisterInfluencer(params: {
     throw new AppError('Invalid registration access code.', 400, 'INVALID_ACCESS_CODE');
   }
 
+  assertValidProfilePhotoUrl(input.profilePhotoUrl, env);
+
   const codeHash = hmacSha256(env.accessCodeHmacSecret, normalizedCode);
   const normalizedEmail = normalizeEmail(input.email);
   const normalizedPhone = normalizePhone(input.phone);
@@ -205,10 +214,28 @@ export async function redeemCodeAndRegisterInfluencer(params: {
   let createdInfluencer;
   try {
     createdInfluencer = await runInTransaction(async (session) => {
+      const duplicateRegistration = await Influencer.findOne({
+        email: normalizedEmail,
+        approvalStatus: mongoose.trusted({ $in: ['pending', 'approved'] }),
+        deletedAt: null,
+      })
+        .session(session)
+        .select('_id')
+        .lean();
+
+      if (duplicateRegistration) {
+        throw new AppError(
+          'A participant registration with this email address already exists.',
+          409,
+          'DUPLICATE_REGISTRATION'
+        );
+      }
+
       const redeemedCode = await RegistrationAccessCode.findOneAndUpdate(
         {
           codeHash,
           status: 'active',
+          deletedAt: null,
           expiresAt: mongoose.trusted({ $gt: now }),
         },
         {

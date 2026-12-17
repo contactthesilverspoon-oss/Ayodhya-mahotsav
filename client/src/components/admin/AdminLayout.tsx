@@ -13,7 +13,9 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { to: '/admin/overview', label: 'Overview', adminOnly: true },
   { to: '/admin/mediators', label: 'Mediators', adminOnly: true },
   { to: '/admin/codes', label: 'Access Codes' },
-  { to: '/admin/influencers', label: 'Influencers' },
+  { to: '/admin/influencers', label: 'Participants' },
+  { to: '/admin/voters', label: 'Voters & Votes', adminOnly: true },
+  { to: '/admin/exports', label: 'Exports & Data', adminOnly: true },
   { to: '/admin/event', label: 'Event Settings', adminOnly: true },
   { to: '/admin/audit-logs', label: 'Audit Logs', adminOnly: true },
   { to: '/admin/device-risk', label: 'Device Risk', adminOnly: true },
@@ -21,7 +23,7 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
 
 const MEDIATOR_NAV_ITEMS: NavItem[] = [
   { to: '/mediator/codes', label: 'Access Codes' },
-  { to: '/mediator/influencers', label: 'Registrations' },
+  { to: '/mediator/influencers', label: 'Participants' },
 ];
 
 export function AdminLayout() {

@@ -58,7 +58,7 @@ export function requireStaffAuth(
           ? await Admin.findById(payload.sub)
               .select('email name isActive tokenVersion')
               .lean()
-          : await Mediator.findById(payload.sub)
+          : await Mediator.findOne({ _id: payload.sub, deletedAt: null })
               .select('email name isActive tokenVersion')
               .lean();
 

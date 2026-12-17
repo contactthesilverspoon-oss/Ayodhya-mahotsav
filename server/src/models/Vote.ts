@@ -11,6 +11,9 @@ export interface IVote extends Document {
   turnstileVerifiedAt: Date;
   exportBatchId: Types.ObjectId | null;
   votedAt: Date;
+  deletedAt: Date | null;
+  deletedByAdminId: Types.ObjectId | null;
+  deleteReason: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -71,6 +74,21 @@ const voteSchema = new Schema<IVote>(
       default: Date.now,
       required: true,
     },
+    deletedAt: {
+      type: Date,
+      default: null,
+    },
+    deletedByAdminId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Admin',
+      default: null,
+    },
+    deleteReason: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 300,
+    },
   },
   {
     timestamps: true,
@@ -81,5 +99,6 @@ const voteSchema = new Schema<IVote>(
 voteSchema.index({ influencerId: 1, votedAt: -1 });
 voteSchema.index({ exportBatchId: 1, _id: 1 });
 voteSchema.index({ votedAt: -1 });
+voteSchema.index({ deletedAt: 1 });
 
 export const Vote = mongoose.model<IVote>('Vote', voteSchema);

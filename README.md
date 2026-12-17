@@ -1,12 +1,37 @@
-# Ayodhya Mahotsav — Private Admin Dashboard & Voting Operations Backend
+# Ayodhya Mahotsav — Operational Voting, Registration & Admin Platform
 
-Private administration and operations platform for **Ayodhya Mahotsav** (18 December 2026 – 6 January 2027, `Asia/Kolkata`).
+Production-oriented voting, participant registration, and administration platform for **Ayodhya Mahotsav** (`18 December 2026 – 6 January 2027`, timezone `Asia/Kolkata`).
 
-> **Scope & Architecture**
-> - **Frontend (`client/`) — Private Admin & Mediator Dashboard Only:** No public homepage, public influencer directory, public creator registration site, or public social pages exist in this SPA. Unauthenticated traffic redirects strictly to `/admin/login`.
-> - **Backend (`server/`) — Operations & Voting API:** Preserves all Stage 1–3 administrative, mediator, access-code, moderation, event-schedule, device-risk, audit-log, and voting APIs (`POST /api/votes`, `GET /api/public/influencers/:slug`, `GET /api/auth/google*`, `POST /api/creators/register`) so voting submissions can be accepted via a separate minimal voting interface or API integration.
-> - **Google OAuth `sub` Enforcement:** Primary voter identity uses Google OAuth's immutable `sub` claim stored as a keyed HMAC-SHA256 hash (`VoterIdentity.googleSubHash`) with unique database indexes on both `VoterIdentity` and `Vote` plus MongoDB ACID transactions.
-> - **Device-Risk Limitations:** First-party browser installation cookies (`am_install_id`) and coarse browser signals (`signalHash`) are probabilistic risk telemetry—not physical hardware IDs (HWID). Legitimate voters are never blocked solely on browser similarity.
+---
+
+## Functional Architecture (Three Focused Modules)
+
+This repository intentionally omits any marketing website, public participant directory, comments, likes, feeds, or social networking features. Instead, `client/` and `server/` implement three strict functional modules:
+
+1. **Module 1 — Private Admin & Mediator Dashboard (`/admin/login`, `/admin/*`, `/mediator/*`)**
+   - Cookie-based staff authentication (`POST /api/auth/staff/login`) with CSRF double-submit protection and repeated-failure lockout.
+   - Real MongoDB-backed overview (`/admin/overview`) including participant, mediator, vote, today's IST vote, `VoterIdentity`, duplicate-attempt, and Turnstile-block metrics.
+   - Mediator lifecycle management (`/admin/mediators`): create, edit (`PATCH /api/admin/mediators/:id`, with session `tokenVersion` revocation on password reset), activate/deactivate, search, and code/activity tracking.
+   - Single-use registration access code management (`/admin/codes`, `/mediator/codes`): cryptographically random codes stored strictly as keyed HMAC hashes, configurable expiry, and revocation.
+   - Participant moderation (`/admin/influencers`, `/mediator/influencers` read-only): view submissions, approve, reject with reason, edit details, toggle active/public link status, copy `/vote/:slug` voting URLs, download CSV, and soft-delete/archive.
+   - Voter & vote monitoring (`/admin/voters`): paginated vote history, search/filtering by voter/participant/date, participant vote totals, duplicate attempt counts, masked permanent `VoterIdentity` ledger (`GET /api/admin/voter-identities`), and audited single-vote soft-deletion.
+   - Streaming Exports, Batch Archival & Audited Deletion Controls (`/admin/exports`):
+     - Streaming CSV & multi-sheet Excel (`.xlsx`, ExcelJS) downloads across `participants`, `voters`, `votes`, `mediators`, `codes`, `audit_logs`, `device_risks`, and `complete_report`, with CSV formula-injection escaping (`= + - @ \t \r`).
+     - Batch vote archival (`ExportBatch`) up to 300,000 records per batch with SHA-256 disk checksum verification.
+     - Two-step deletion preview/execute (`soft` default + `permanent` confirmation string `"PERMANENTLY_DELETE"`), requiring a verified backup batch before permanent vote purge while permanently blocking deletion of `VoterIdentity` (`403 LEDGER_PROTECTED`).
+   - Event schedule (`Asia/Kolkata`, server-enforced), pause/resume controls (`/admin/event`), audit logs (`/admin/audit-logs`), and probabilistic device-risk telemetry (`/admin/device-risk`).
+
+2. **Module 2 — Participant Registration Portal (`/register`)**
+   - Unauthenticated visitors enter a single-use mediator-issued access code (`POST /api/creators/validate-code`) before the registration form unlocks.
+   - Profile photographs upload via server-signed Cloudinary upload parameters (`POST /api/creators/upload-signature`); `CLOUDINARY_API_SECRET` remains strictly on the backend.
+   - Atomic submission (`POST /api/creators/register`) validates all fields with Zod, checks duplicate active email (`409 DUPLICATE_REGISTRATION`) prior to burning the access code, stores registration as `pending`, and keeps the participant unreachable until administrator approval.
+
+3. **Module 3 — Participant-Specific Voter Voting Page (`/vote/:slug`)**
+   - Root `/` redirects to `/admin/login`.
+   - Resolves ONLY the URL `:slug` participant (`GET /api/public/influencers/:slug`); provides no participant directory or switcher.
+   - Voter authenticates via Google Identity Services (`POST /api/auth/google/verify` or OAuth redirect flow), using Google's immutable `sub` claim as the primary identity stored via keyed HMAC-SHA256 (`VoterIdentity.googleSubHash`).
+   - Cloudflare Turnstile verification + coarse probabilistic device-risk cookie/signal telemetry (`am_install_id`, never treated as a physical HWID) + atomic Mongoose transaction across `VoterIdentity`, `Vote`, `Influencer`, and `DeviceRiskRecord`.
+   - Strict rule: **One Google account = one successful vote across the entire event**, enforced on the server even under concurrent duplicate requests or after soft-deletion of operational vote records.
 
 ---
 
@@ -14,67 +39,70 @@ Private administration and operations platform for **Ayodhya Mahotsav** (18 Dece
 
 ```text
 Ayodhya Mahaotsav/
-├── client/          # Private React + Vite + TypeScript + Tailwind Admin/Mediator SPA (Netlify)
-├── server/          # Node.js + Express + TypeScript + Mongoose + Zod + Helmet API (Render)
-├── .env.example     # Combined environment template (never commit real .env files)
+├── client/          # React 19 + Vite + TypeScript + Tailwind SPA (Netlify)
+├── server/          # Node.js + Express + TypeScript + Mongoose + ExcelJS API (Render)
+├── .env.example     # Combined backend + frontend environment variable reference
 ├── .gitignore
 └── README.md
 ```
 
 ---
 
-## Completed Milestones
+## Required Environment Variables & Credentials
 
-- [x] **STAGE 1** — Project foundation, independent `client/` & `server/` structure, environment configuration, MongoDB handler, `/api/health`
-- [x] **STAGE 2** — Secure backend & database foundation (10 Mongoose models + indexes, Google OAuth `sub` one-vote ledger + ACID transactions, device-risk scoring, CSPRNG hashed access codes, `Asia/Kolkata` server schedule, Helmet/CORS/CSRF/RBAC/NoSQL guards)
-- [x] **STAGE 2.5** — Live MongoDB Atlas replica-set connection, transaction, and unique-index verification
-- [x] **STAGE 3** — Private Admin & Mediator Dashboard UI (login, overview, mediator management, access code issuance/revocation, influencer moderation/editing, event pause/resume, audit logs, device-risk monitoring)
-- [x] **SCOPE CORRECTION** — Removed public website UI; locked `client/` SPA strictly to private Admin/Mediator routes while preserving all voting and registration backend APIs
-- [ ] **NEXT** — Voter identity monitoring views, streaming CSV/XLSX Export Center & batch archival, security & k6 load testing, production deployment
+Never commit real `.env` files or secrets (`server/.env` and `client/.env` are gitignored). Templates are provided in `server/.env.example`, `client/.env.example`, and `.env.example`.
 
----
-
-## Local Development Setup
-
-### Prerequisites
-- Node.js `>= 20`
-- npm `>= 10`
-- MongoDB Atlas Replica Set cluster (required for ACID multi-document transactions)
-
-### 1. Configure Environment Variables
-
-Copy `server/.env.example` to `server/.env` and `client/.env.example` to `client/.env`, then configure your MongoDB Atlas URI, cryptographic secrets, and Google OAuth / Turnstile keys.
-
-Generate 64-hex-character secrets via:
+Generate 64-character hex secrets using:
 ```bash
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-### 2. Seed Initial Admin & Verify Atlas Connection
-```bash
-cd server
-npm run verify:atlas
-npm run seed:admin
-```
+### Backend (`server/.env` — Render)
+- **Database:** `MONGODB_URI` (Atlas Replica Set URI required for ACID multi-document transactions), `MONGODB_DB_NAME` (`ayodhya_mahotsav`)
+- **CORS / Hosting:** `CLIENT_ORIGIN` (comma-separated Netlify origin(s), no trailing slash), `TRUST_PROXY=1`, `PORT=5000`, `NODE_ENV=production`
+- **Cryptographic Secrets (>= 32 chars each):**
+  - `STAFF_JWT_SECRET`, `VOTER_JWT_SECRET`, `COOKIE_SECRET`, `CSRF_SECRET`
+  - `VOTER_IDENTITY_HMAC_SECRET`, `ACCESS_CODE_HMAC_SECRET`, `DEVICE_HMAC_SECRET`, `IP_HASH_SALT`
+- **Google OAuth 2.0 (Voter Identity):** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL`
+- **Cloudflare Turnstile:** `TURNSTILE_SECRET_KEY`
+- **Cloudinary Signed Uploads:** `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`
+- **Event Schedule (`Asia/Kolkata`):** `EVENT_NAME`, `EVENT_START_ISO`, `EVENT_END_ISO`, `EVENT_TIMEZONE=Asia/Kolkata`, `RETENTION_DAYS_SECURITY_LOGS=90`
+- **Seed Admin CLI (`npm run seed:admin`):** `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD`, `INITIAL_ADMIN_NAME`
 
-### 3. Run Locally & Verify Tests
+### Frontend (`client/.env` — Netlify)
+- `VITE_API_BASE_URL` (e.g. `https://your-api.onrender.com/api`)
+- `VITE_GOOGLE_CLIENT_ID` (matches backend `GOOGLE_CLIENT_ID`)
+- `VITE_TURNSTILE_SITE_KEY` (Cloudflare Turnstile public site key)
+- `VITE_CLOUDINARY_CLOUD_NAME` (matches backend `CLOUDINARY_CLOUD_NAME`)
+- `VITE_EVENT_NAME`, `VITE_EVENT_DATES_PLACEHOLDER`
 
-Backend (`http://localhost:5000`):
+---
+
+## Local Development, Verification & Deployment
+
+### Backend (`server/`)
 ```bash
 cd server
 npm install
+npm run verify:atlas   # Verify live MongoDB Atlas connection, indexes & transactions
+npm run seed:admin     # Seed initial administrator account from env
 npm run typecheck
-npm test
+npm test               # Runs Vitest integration & security tests on MongoMemoryReplSet
 npm run build
-npm run dev
+npm run dev            # Development server on http://localhost:5000
 ```
 
-Frontend Admin Dashboard (`http://localhost:5173/admin/login`):
+### Frontend (`client/`)
 ```bash
 cd client
 npm install
 npm run typecheck
 npm test
-npm run build
-npm run dev
+npm run build          # Produces client/dist for Netlify (with netlify.toml SPA fallback)
+npm run dev            # Development server on http://localhost:5173
 ```
+
+### Known Platform Constraints & Security Boundaries
+- **Ephemeral Render Disk (`exports_archive/`):** Generated `ExportBatch` files are written to local `server/exports_archive/`. On Render's ephemeral disk, restarts clear local files (`resolveArchiveFileForDownload` reports `404 ARCHIVE_FILE_MISSING`); configure durable external object storage before relying on batch archives across server restarts.
+- **Identity & Device Risk Boundaries:** Google `sub` identifies a Google account (not proof of one physical person), and browser installation cookies + coarse browser signals are probabilistic anti-abuse telemetry rather than physical hardware IDs (for instance, separate browsers or cleared Incognito sessions cannot be deterministically linked as one phone).
+- **Load Capacity:** Expected load capacity under live hosting plans has not yet been benchmarked with k6; run controlled k6 tests against staging before high-concurrency launch events.

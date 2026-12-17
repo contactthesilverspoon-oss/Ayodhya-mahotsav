@@ -178,6 +178,9 @@ export interface AppEnv {
   googleCallbackUrl: string | undefined;
   googleOAuthConfigured: boolean;
 
+  cloudinaryCloudName: string | undefined;
+  cloudinaryApiKey: string | undefined;
+  cloudinaryApiSecret: string | undefined;
   cloudinaryConfigured: boolean;
   turnstileSecretKey: string | undefined;
   turnstileConfigured: boolean;
@@ -236,6 +239,9 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
     googleCallbackUrl: data.GOOGLE_CALLBACK_URL,
     googleOAuthConfigured: Boolean(data.GOOGLE_CLIENT_ID),
 
+    cloudinaryCloudName: data.CLOUDINARY_CLOUD_NAME,
+    cloudinaryApiKey: data.CLOUDINARY_API_KEY,
+    cloudinaryApiSecret: data.CLOUDINARY_API_SECRET,
     cloudinaryConfigured: Boolean(
       data.CLOUDINARY_CLOUD_NAME && data.CLOUDINARY_API_KEY && data.CLOUDINARY_API_SECRET
     ),

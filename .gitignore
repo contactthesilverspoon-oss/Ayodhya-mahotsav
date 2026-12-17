@@ -41,3 +41,5 @@ Thumbs.db
 *.swo
 
 *.tsbuildinfo
+exports_archive/
+server/exports_archive/

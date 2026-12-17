@@ -3,6 +3,13 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AdminLayout } from './components/admin/AdminLayout';
 import { RequireStaffAuth, StaffAuthProvider } from './context/StaffAuthContext';
 
+const RegisterPage = lazy(() =>
+  import('./pages/public/RegisterPage').then((mod) => ({ default: mod.RegisterPage }))
+);
+const VotePage = lazy(() =>
+  import('./pages/public/VotePage').then((mod) => ({ default: mod.VotePage }))
+);
+
 const AdminLoginPage = lazy(() =>
   import('./pages/admin/AdminLoginPage').then((mod) => ({ default: mod.AdminLoginPage }))
 );
@@ -26,6 +33,16 @@ const StaffInfluencersPage = lazy(() =>
     default: mod.StaffInfluencersPage,
   }))
 );
+const AdminVotersPage = lazy(() =>
+  import('./pages/admin/AdminVotersPage').then((mod) => ({
+    default: mod.AdminVotersPage,
+  }))
+);
+const AdminExportsPage = lazy(() =>
+  import('./pages/admin/AdminExportsPage').then((mod) => ({
+    default: mod.AdminExportsPage,
+  }))
+);
 const AdminEventPage = lazy(() =>
   import('./pages/admin/AdminEventPage').then((mod) => ({ default: mod.AdminEventPage }))
 );
@@ -43,7 +60,7 @@ const AdminDeviceRiskPage = lazy(() =>
 function RouteLoadingFallback() {
   return (
     <div className="mx-auto max-w-4xl px-4 py-16 text-sm text-[#75685D]">
-      Loading admin workspace...
+      Loading...
     </div>
   );
 }
@@ -54,11 +71,18 @@ export function App() {
       <BrowserRouter>
         <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
-            {/* Private Admin & Mediator Application Only (No Public Website) */}
+            {/* No marketing homepage: root redirects cleanly to Admin Portal */}
             <Route path="/" element={<Navigate to="/admin/login" replace />} />
+
+            {/* Module 2: Participant Registration Portal */}
+            <Route path="/register" element={<RegisterPage />} />
+
+            {/* Module 3: Participant-Specific Voter Voting Page */}
+            <Route path="/vote/:slug" element={<VotePage />} />
+
+            {/* Module 1: Staff Authentication & Private Admin/Mediator Dashboards */}
             <Route path="/admin/login" element={<AdminLoginPage />} />
 
-            {/* Admin-Only Console */}
             <Route
               path="/admin"
               element={
@@ -72,12 +96,13 @@ export function App() {
               <Route path="mediators" element={<AdminMediatorsPage />} />
               <Route path="codes" element={<StaffAccessCodesPage />} />
               <Route path="influencers" element={<StaffInfluencersPage />} />
+              <Route path="voters" element={<AdminVotersPage />} />
+              <Route path="exports" element={<AdminExportsPage />} />
               <Route path="event" element={<AdminEventPage />} />
               <Route path="audit-logs" element={<AdminAuditLogsPage />} />
               <Route path="device-risk" element={<AdminDeviceRiskPage />} />
             </Route>
 
-            {/* Mediator Workspace (Strictly Scoped to Access Codes & Read-Only Registrations) */}
             <Route
               path="/mediator"
               element={
@@ -91,7 +116,7 @@ export function App() {
               <Route path="influencers" element={<StaffInfluencersPage />} />
             </Route>
 
-            {/* Any unknown route redirects to the private login entry */}
+            {/* Fallback */}
             <Route path="*" element={<Navigate to="/admin/login" replace />} />
           </Routes>
         </Suspense>
