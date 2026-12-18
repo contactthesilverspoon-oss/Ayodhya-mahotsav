@@ -73,10 +73,17 @@ export function resolveTrustedClientIp(req: Request, env?: AppEnv): string {
       algorithms: ['HS256'],
     });
 
-    if (verified && typeof verified === 'object' && 'site_url' in verified) {
-      const rawSiteUrl = String((verified as { site_url?: unknown }).site_url ?? '')
-        .trim()
-        .replace(/\/+$/, '');
+    if (typeof verified !== 'object' || verified === null) {
+      return baseIp;
+    }
+
+    const claims = verified as { iss?: unknown; site_url?: unknown };
+    if (claims.iss !== undefined && claims.iss !== 'netlify') {
+      return baseIp;
+    }
+
+    if (claims.site_url !== undefined) {
+      const rawSiteUrl = String(claims.site_url).trim().replace(/\/+$/, '');
       if (
         rawSiteUrl.length > 0 &&
         env.allowedOrigins.length > 0 &&
@@ -86,9 +93,24 @@ export function resolveTrustedClientIp(req: Request, env?: AppEnv): string {
       }
     }
 
-    const forwardedIp = req.header('x-nf-client-connection-ip')?.trim();
-    if (forwardedIp && net.isIP(forwardedIp) !== 0) {
-      return forwardedIp;
+    const nfClientIp = req.header('x-nf-client-connection-ip')?.trim();
+    if (nfClientIp && net.isIP(nfClientIp) !== 0) {
+      return nfClientIp;
+    }
+
+    // Verified Netlify signed fallback when x-nf-client-connection-ip is omitted:
+    // take strictly the hop preceding Express's trusted upstream proxy hop(s).
+    const rawXff = req.header('x-forwarded-for');
+    if (rawXff && env.trustProxy >= 1) {
+      const hops = rawXff
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      const netlifyClientHopIdx = hops.length - 1 - env.trustProxy;
+      const candidate = netlifyClientHopIdx >= 0 ? hops[netlifyClientHopIdx] : undefined;
+      if (candidate && net.isIP(candidate) !== 0) {
+        return candidate;
+      }
     }
   } catch {
     return baseIp;

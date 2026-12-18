@@ -11,6 +11,7 @@
     "start": "node dist/server.js",
     "seed:admin": "tsx src/scripts/seedAdmin.ts",
     "verify:atlas": "tsx src/scripts/verifyAtlas.ts",
+    "verify:r2": "tsx src/scripts/verifyR2.ts",
     "migrate:categories": "tsx src/scripts/migrateAwardCategories.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"

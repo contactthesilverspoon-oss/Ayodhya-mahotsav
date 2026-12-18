@@ -21,6 +21,7 @@ export interface ArchiveStorageDriver {
   }): Promise<string>;
   openReadStream(location: string): Promise<Readable>;
   computeStoredSha256(location: string): Promise<string>;
+  deleteObject?(location: string): Promise<void>;
 }
 
 const ARCHIVE_ROOT_DIR = path.resolve(process.cwd(), 'exports_archive');
@@ -43,7 +44,7 @@ function encodeS3PathSegments(keyPath: string): string {
 }
 
 function buildSigV4Headers(params: {
-  method: 'PUT' | 'GET';
+  method: 'PUT' | 'GET' | 'DELETE';
   targetUrl: URL;
   region: string;
   accessKeyId: string;
@@ -133,7 +134,11 @@ export class S3CompatibleArchiveDriver implements ArchiveStorageDriver {
   }
 
   private buildObjectUrl(objectKey: string): URL {
-    const basePath = this.endpointUrl.pathname.replace(/\/+$/, '');
+    let basePath = this.endpointUrl.pathname.replace(/\/+$/, '');
+    // If operator pasted Cloudflare R2's bucket-scoped S3 API URL (.../<bucket>), strip duplicate suffix.
+    if (basePath === `/${this.bucket}`) {
+      basePath = '';
+    }
     const encodedPath = encodeS3PathSegments(`${this.bucket}/${objectKey}`);
     return new URL(`${basePath}/${encodedPath}`, this.endpointUrl.origin);
   }
@@ -306,6 +311,54 @@ export class S3CompatibleArchiveDriver implements ArchiveStorageDriver {
     }
     return hash.digest('hex');
   }
+
+  public async deleteObject(location: string): Promise<void> {
+    const objectKey = this.extractKeyFromLocation(location);
+    const targetUrl = this.buildObjectUrl(objectKey);
+
+    const authHeaders = buildSigV4Headers({
+      method: 'DELETE',
+      targetUrl,
+      region: this.region,
+      accessKeyId: this.accessKeyId,
+      secretAccessKey: this.secretAccessKey,
+      payloadSha256: EMPTY_SHA256,
+    });
+
+    const client = targetUrl.protocol === 'https:' ? https : http;
+
+    await new Promise<void>((resolve, reject) => {
+      const req = client.request(
+        targetUrl,
+        {
+          method: 'DELETE',
+          headers: authHeaders,
+          timeout: 30_000,
+        },
+        (res) => {
+          res.resume();
+          const statusCode = res.statusCode ?? 500;
+          if ((statusCode >= 200 && statusCode < 300) || statusCode === 404) {
+            resolve();
+            return;
+          }
+          reject(
+            new AppError(
+              `Remote archive object deletion failed (HTTP ${statusCode}).`,
+              statusCode === 403 ? 403 : 502,
+              'ARCHIVE_DELETE_FAILED'
+            )
+          );
+        }
+      );
+
+      req.on('timeout', () => {
+        req.destroy(new AppError('Archive delete timed out.', 504, 'ARCHIVE_DELETE_TIMEOUT'));
+      });
+      req.on('error', (err) => reject(err));
+      req.end();
+    });
+  }
 }
 
 export class LocalFallbackArchiveDriver implements ArchiveStorageDriver {
@@ -354,6 +407,11 @@ export class LocalFallbackArchiveDriver implements ArchiveStorageDriver {
       hash.update(chunk as Buffer);
     }
     return hash.digest('hex');
+  }
+
+  public async deleteObject(location: string): Promise<void> {
+    const fullPath = this.resolveLocalPath(location);
+    await fsp.rm(fullPath, { force: true });
   }
 }
 

@@ -1,3 +1,9 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import jwt from 'jsonwebtoken';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
@@ -24,6 +30,7 @@ import {
   Vote,
   VoterIdentity,
 } from '../src/models/index.js';
+import { S3CompatibleArchiveDriver } from '../src/services/archiveStorage.service.js';
 import {
   LiveGoogleTokenVerifier,
   type GoogleTokenVerifier,
@@ -488,5 +495,167 @@ describe('Stages 8, 9 & 12 — End-to-End, Security, Proxy Rate-Limit & Boundary
     );
     expect(approvedEntries[0].influencerId).toBe(tieEarly._id.toString());
     expect(approvedEntries[1].influencerId).toBe(tieLater._id.toString());
+  });
+
+  it('normalizes bucket-suffixed R2 endpoints without duplicating bucket paths and completes SigV4 PUT/GET/DELETE probe lifecycle', async () => {
+    const store = new Map<string, Buffer>();
+    const seenUrls: string[] = [];
+
+    const mockR2 = http.createServer((req, res) => {
+      const reqPath = req.url ?? '/';
+      seenUrls.push(`${req.method} ${reqPath}`);
+
+      if (req.method === 'PUT') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          store.set(reqPath, Buffer.concat(chunks));
+          res.statusCode = 200;
+          res.end();
+        });
+        return;
+      }
+
+      if (req.method === 'GET') {
+        const val = store.get(reqPath);
+        if (!val) {
+          res.statusCode = 404;
+          res.end('NoSuchKey');
+          return;
+        }
+        res.statusCode = 200;
+        res.end(val);
+        return;
+      }
+
+      if (req.method === 'DELETE') {
+        store.delete(reqPath);
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+
+      res.statusCode = 405;
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockR2.listen(0, '127.0.0.1', resolve));
+    const addr = mockR2.address() as AddressInfo;
+    const tempFile = path.join(os.tmpdir(), `r2-driver-test-${Date.now()}.txt`);
+    const payload = 'Ayodhya Mahotsav R2 probe check\n';
+    const expectedSha = crypto.createHash('sha256').update(payload, 'utf8').digest('hex');
+
+    try {
+      await fs.writeFile(tempFile, payload, 'utf8');
+
+      // Intentionally supply Cloudflare-style bucket-suffixed endpoint (.../ayodhya-r2-bucket)
+      const driver = new S3CompatibleArchiveDriver({
+        endpoint: `http://127.0.0.1:${addr.port}/ayodhya-r2-bucket`,
+        region: 'auto',
+        bucket: 'ayodhya-r2-bucket',
+        accessKeyId: 'R2ACCESSKEY001',
+        secretAccessKey: 'R2SecretKeyForTest001',
+        keyPrefix: 'ayodhya-mahotsav/archives',
+      });
+
+      const loc = await driver.uploadFile({
+        filename: 'probe.txt',
+        filePath: tempFile,
+        contentType: 'text/plain',
+        sha256Hex: expectedSha,
+      });
+
+      expect(loc).toBe('s3://ayodhya-mahotsav/archives/probe.txt');
+      expect(seenUrls[0]).toBe(
+        'PUT /ayodhya-r2-bucket/ayodhya-mahotsav/archives/probe.txt'
+      );
+
+      const remoteSha = await driver.computeStoredSha256(loc);
+      expect(remoteSha).toBe(expectedSha);
+
+      await driver.deleteObject(loc);
+      expect(store.size).toBe(0);
+      expect(seenUrls).toContain(
+        'DELETE /ayodhya-r2-bucket/ayodhya-mahotsav/archives/probe.txt'
+      );
+    } finally {
+      await fs.rm(tempFile, { force: true }).catch(() => undefined);
+      await new Promise<void>((resolve) => mockR2.close(() => resolve()));
+    }
+  });
+
+  it('rejects mismatched x-nf-sign iss/site_url claims and validates signed X-Forwarded-For fallback when x-nf-client-connection-ip is absent', async () => {
+    const proxySecret = 'netlify-proxy-signing-secret-min-32-chars-01';
+    const env = buildEnv(mongoUri, {
+      NETLIFY_PROXY_SECRET: proxySecret,
+    });
+    const app = createApp(env, {
+      googleTokenVerifier: {
+        async verifyIdToken(): Promise<VerifiedGoogleIdentity> {
+          return {
+            sub: 'xff-sub',
+            email: 'xff@example.test',
+            name: 'XFF Voter',
+            emailVerified: true,
+          };
+        },
+      } satisfies GoogleTokenVerifier,
+      turnstileVerifier: { verify: async () => true },
+    });
+
+    const wrongSiteSig = jwt.sign(
+      { iss: 'netlify', site_url: 'https://evil.netlify.app' },
+      proxySecret,
+      { algorithm: 'HS256', expiresIn: '2m' }
+    );
+    const wrongIssSig = jwt.sign(
+      { iss: 'attacker', site_url: 'https://ayodhya-mahotsav.netlify.app' },
+      proxySecret,
+      { algorithm: 'HS256', expiresIn: '2m' }
+    );
+    const validSig = jwt.sign(
+      { iss: 'netlify', site_url: 'https://ayodhya-mahotsav.netlify.app' },
+      proxySecret,
+      { algorithm: 'HS256', expiresIn: '2m' }
+    );
+
+    const agent1 = request.agent(app);
+    const csrf1 = await getCsrf(agent1);
+    const rBadSite = await agent1
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', csrf1)
+      .set('X-Forwarded-For', '198.51.100.77, 54.239.1.10')
+      .set('X-Nf-Sign', wrongSiteSig)
+      .set('X-Nf-Client-Connection-Ip', '198.51.100.77')
+      .send({ accessCode: 'BAD-SITE-1' })
+      .expect(404);
+
+    const agent2 = request.agent(app);
+    const csrf2 = await getCsrf(agent2);
+    const rBadIss = await agent2
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', csrf2)
+      .set('X-Forwarded-For', '198.51.100.88, 54.239.1.10')
+      .set('X-Nf-Sign', wrongIssSig)
+      .set('X-Nf-Client-Connection-Ip', '198.51.100.88')
+      .send({ accessCode: 'BAD-ISS-10' })
+      .expect(404);
+
+    // Both rejected bad claims fell back onto shared edge hop 54.239.1.10 (19 -> 18)
+    expect(rBadSite.headers.ratelimit).toContain('remaining=19');
+    expect(rBadIss.headers.ratelimit).toContain('remaining=18');
+
+    // Valid x-nf-sign without x-nf-client-connection-ip resolves hop preceding Render LB (203.0.113.44), ignoring spoofed leftmost 9.9.9.9
+    const agent3 = request.agent(app);
+    const csrf3 = await getCsrf(agent3);
+    const rValidFallback = await agent3
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', csrf3)
+      .set('X-Forwarded-For', '9.9.9.9, 203.0.113.44, 54.239.1.10')
+      .set('X-Nf-Sign', validSig)
+      .send({ accessCode: 'VALID-FALLBACK-1' })
+      .expect(404);
+
+    expect(rValidFallback.headers.ratelimit).toContain('remaining=19');
   });
 });

@@ -72,7 +72,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - **Seed Admin CLI (`npm run seed:admin`):** `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD`, `INITIAL_ADMIN_NAME`
 
 ### Frontend (`client/.env` — Netlify)
-- `VITE_API_BASE_URL=/api` (routed same-origin through `client/netlify.toml` + `client/public/_redirects` proxy `/api/* -> https://ayodhya-mahotsav.onrender.com/api/:splat`, and local `client/vite.config.ts` dev proxy)
+- `VITE_API_BASE_URL=/api` (routed same-origin exclusively through `client/netlify.toml` `/api/* -> https://ayodhya-mahotsav.onrender.com/api/:splat`, and local `client/vite.config.ts` dev proxy; `_redirects` is intentionally omitted so `netlify.toml` `signed` proxy redirects are never bypassed)
 - `VITE_GOOGLE_CLIENT_ID` (matches backend `GOOGLE_CLIENT_ID`)
 - `VITE_TURNSTILE_SITE_KEY` (Cloudflare Turnstile public site key)
 - `VITE_CLOUDINARY_CLOUD_NAME` (matches backend `CLOUDINARY_CLOUD_NAME`)
@@ -87,6 +87,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 cd server
 npm install
 npm run verify:atlas   # Verify live MongoDB Atlas connection, indexes & transactions
+npm run verify:r2      # Verify Cloudflare R2 upload, SHA-256 round-trip & cleanup
 npm run seed:admin     # Seed initial administrator account from env
 npm run typecheck
 npm test               # Runs Vitest integration & security tests on MongoMemoryReplSet
@@ -113,7 +114,7 @@ npm run dev            # Development server on http://localhost:5173
 
 ### Known Platform Constraints & Security Boundaries
 - **Same-Origin Cookies & Shared Netlify POP IPs:** Frontend requests target same-origin `/api/*`, setting `SameSite=Lax; Secure; HttpOnly` first-party cookies (`am_csrf_secret`, `am_staff_session`, `am_voter_session`, `am_install_id`). Without `NETLIFY_PROXY_SECRET` (`x-nf-sign`) configured on both Netlify Runtime and Render, Render treats each regional Netlify edge POP IP as the direct hop under `TRUST_PROXY=1`; enable signed proxy redirects (`signed = "NETLIFY_PROXY_SECRET"`) before high concurrent regional voting spikes so rate limiters isolate per-visitor IPs without trusting spoofable headers.
-- **Durable Archive Storage (`ARCHIVE_STORAGE_*`):** [`archiveStorage.service.ts`](server/src/services/archiveStorage.service.ts) streams checksum-verified batch archives to Cloudflare R2 / Amazon S3 via AWS SigV4 when `ARCHIVE_STORAGE_*` variables are configured. Without those credentials, batches fall back to local ephemeral `server/exports_archive/` (which resets on Render instance restarts).
+- **Durable Archive Storage (`ARCHIVE_STORAGE_*`):** [`archiveStorage.service.ts`](server/src/services/archiveStorage.service.ts) streams checksum-verified batch archives to Cloudflare R2 / Amazon S3 via AWS SigV4 when `ARCHIVE_STORAGE_*` variables are configured (verify round-trip with `npm run verify:r2` and `GET /api/health` -> `archiveStorageMode: "r2-s3"`). Without those credentials, batches fall back to local ephemeral `server/exports_archive/` (which resets on Render instance restarts).
 - **Identity & Device Risk Boundaries:** Google `sub` identifies a Google account (not proof of one physical person), and browser installation cookies + coarse browser signals are probabilistic anti-abuse telemetry rather than physical hardware IDs (for instance, separate browsers or cleared Incognito sessions cannot be deterministically linked as one phone).
 - **Load Capacity:** Staging `k6` scripts and an isolated local benchmark script live in `load-tests/` (`k6-public-reads.js`, `k6-vote-stress.js`, `run-local-benchmark.mjs`). Single-node Render + low-tier Atlas clusters require CDN edge caching (`Cache-Control`) for `100,000` concurrent readers and multi-instance scaling + Redis rate limiting for `10,000` simultaneous voters.
 - **Uptime Monitoring:** Configure UptimeRobot HTTP(s) monitors targeting `/api/health` (`200 ok`), remembering that on Render Free instances cold starts/sleep limits may still apply depending on Render plan rules.

@@ -7,6 +7,8 @@
   to = "https://ayodhya-mahotsav.onrender.com/api/:splat"
   status = 200
   force = true
+  # Enable after setting NETLIFY_PROXY_SECRET in both Netlify Runtime env and Render env:
+  # signed = "NETLIFY_PROXY_SECRET"
 
 [[redirects]]
   from = "/*"
