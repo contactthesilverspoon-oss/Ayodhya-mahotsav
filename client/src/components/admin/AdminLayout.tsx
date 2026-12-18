@@ -14,6 +14,7 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { to: '/admin/mediators', label: 'Mediators', adminOnly: true },
   { to: '/admin/codes', label: 'Access Codes' },
   { to: '/admin/influencers', label: 'Participants' },
+  { to: '/admin/awards', label: 'Awards & Winners', adminOnly: true },
   { to: '/admin/voters', label: 'Voters & Votes', adminOnly: true },
   { to: '/admin/exports', label: 'Exports & Data', adminOnly: true },
   { to: '/admin/event', label: 'Event Settings', adminOnly: true },

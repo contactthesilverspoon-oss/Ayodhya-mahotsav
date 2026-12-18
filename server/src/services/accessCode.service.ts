@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import type { AppEnv } from '../config/env.js';
+import type { AwardCategory } from '../constants/awards.js';
 import { isDuplicateKeyError, runInTransaction } from '../config/transaction.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { Influencer } from '../models/Influencer.js';
@@ -171,6 +172,7 @@ export async function verifyCodeAvailability(env: AppEnv, plainCode: string) {
 
 export interface CreatorRegistrationInput {
   fullName: string;
+  awardCategory: AwardCategory;
   profilePhotoUrl: string;
   profilePhotoPublicId?: string | undefined;
   instagramUrl: string;
@@ -286,6 +288,7 @@ export async function redeemCodeAndRegisterInfluencer(params: {
             _id: influencerId,
             fullName: input.fullName.trim(),
             slug,
+            awardCategory: input.awardCategory,
             profilePhotoUrl: input.profilePhotoUrl.trim(),
             profilePhotoPublicId: input.profilePhotoPublicId?.trim() ?? null,
             instagramUrl: normalizedInstagram,
@@ -342,6 +345,7 @@ export async function redeemCodeAndRegisterInfluencer(params: {
     outcome: 'success',
     metadata: {
       codeLast4: createdInfluencer.codeLast4,
+      awardCategory: createdInfluencer.influencer.awardCategory,
       approvalStatus: 'pending',
     },
     ipHash,

@@ -1,10 +1,16 @@
 import mongoose, { Schema, type Document, type Types } from 'mongoose';
+import {
+  ALL_PARTICIPANT_CATEGORIES,
+  UNASSIGNED_AWARD_CATEGORY,
+  type ParticipantAwardCategory,
+} from '../constants/awards.js';
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 
 export interface IInfluencer extends Document {
   fullName: string;
   slug: string;
+  awardCategory: ParticipantAwardCategory;
   profilePhotoUrl: string;
   profilePhotoPublicId: string | null;
   instagramUrl: string;
@@ -42,6 +48,12 @@ const influencerSchema = new Schema<IInfluencer>(
       lowercase: true,
       trim: true,
       maxlength: 80,
+    },
+    awardCategory: {
+      type: String,
+      enum: ALL_PARTICIPANT_CATEGORIES,
+      default: UNASSIGNED_AWARD_CATEGORY,
+      required: true,
     },
     profilePhotoUrl: {
       type: String,
@@ -150,6 +162,8 @@ const influencerSchema = new Schema<IInfluencer>(
 );
 
 influencerSchema.index({ approvalStatus: 1, isActive: 1, publicLinkActive: 1 });
+influencerSchema.index({ awardCategory: 1, approvalStatus: 1, isActive: 1, deletedAt: 1 });
+influencerSchema.index({ awardCategory: 1, deletedAt: 1, voteCount: -1 });
 influencerSchema.index({ email: 1 });
 influencerSchema.index({ createdAt: -1 });
 influencerSchema.index({ deletedAt: 1 });

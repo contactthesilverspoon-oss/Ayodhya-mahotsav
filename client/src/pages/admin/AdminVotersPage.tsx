@@ -31,6 +31,7 @@ interface VoteRecordItem {
 interface ParticipantSummaryItem {
   influencerId: string;
   influencerName: string;
+  awardCategory?: string;
   voteCount: number;
   latestVoteAt: string;
 }
@@ -505,6 +506,7 @@ export function AdminVotersPage() {
                 <thead className="border-b border-[#E5D8C0] bg-[#F3ECDE] text-xs uppercase tracking-wider text-[#5A4F46]">
                   <tr>
                     <th className="px-4 py-3">Participant</th>
+                    <th className="px-4 py-3">Award Category</th>
                     <th className="px-4 py-3">Active Votes</th>
                     <th className="px-4 py-3">Latest Vote (IST)</th>
                   </tr>
@@ -514,6 +516,9 @@ export function AdminVotersPage() {
                     <tr key={row.influencerId}>
                       <td className="px-4 py-3 font-semibold text-[#1F1A17]">
                         {row.influencerName}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-[#5A4F46]">
+                        {row.awardCategory ?? 'Unassigned'}
                       </td>
                       <td className="px-4 py-3 font-display text-xl font-bold text-[#B4431F]">
                         {row.voteCount.toLocaleString('en-IN')}

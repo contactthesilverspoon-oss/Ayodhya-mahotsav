@@ -1,6 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { AppEnv } from '../config/env.js';
+import {
+  resolveStoredAwardCategory,
+  type ParticipantAwardCategory,
+} from '../constants/awards.js';
 import { requireVoterAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { createVoteRateLimiter } from '../middleware/security.js';
@@ -26,6 +30,7 @@ const submitVoteSchema = z.object({
 export interface PublicInfluencerDto {
   slug: string;
   fullName: string;
+  awardCategory: ParticipantAwardCategory;
   profilePhotoUrl: string;
   instagramUrl: string;
   bio: string | null;
@@ -75,7 +80,7 @@ export function createPublicAndVotingRouter(
           publicLinkActive: true,
           deletedAt: null,
         })
-          .select('slug fullName profilePhotoUrl instagramUrl bio')
+          .select('slug fullName awardCategory profilePhotoUrl instagramUrl bio')
           .lean();
 
         if (!influencer) {
@@ -89,6 +94,7 @@ export function createPublicAndVotingRouter(
         cachedProfile = {
           slug: influencer.slug,
           fullName: influencer.fullName,
+          awardCategory: resolveStoredAwardCategory(influencer.awardCategory),
           profilePhotoUrl: influencer.profilePhotoUrl,
           instagramUrl: influencer.instagramUrl,
           bio: influencer.bio,

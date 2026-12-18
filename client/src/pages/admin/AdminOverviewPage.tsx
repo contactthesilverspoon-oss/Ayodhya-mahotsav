@@ -50,9 +50,16 @@ interface OverviewResponse {
   recentRegistrations: Array<{
     id: string;
     fullName: string;
+    awardCategory: string;
     instagramUrl: string;
     approvalStatus: string;
     createdAt: string;
+  }>;
+  categorySummary?: Array<{
+    category: string;
+    participantCount: number;
+    approvedCount: number;
+    totalVotes: number;
   }>;
 }
 
@@ -177,6 +184,12 @@ export function AdminOverviewPage() {
                   Voters &amp; Vote Ledger &rarr;
                 </Link>
                 <Link
+                  to="/admin/awards"
+                  className="rounded-lg border border-[#E5D8C0] bg-white px-4 py-3 text-sm font-semibold text-[#1F1A17] hover:border-[#B4431F]"
+                >
+                  Awards &amp; Winners Leaderboard &rarr;
+                </Link>
+                <Link
                   to="/admin/exports"
                   className="rounded-lg border border-[#E5D8C0] bg-white px-4 py-3 text-sm font-semibold text-[#1F1A17] hover:border-[#B4431F]"
                 >
@@ -257,7 +270,7 @@ export function AdminOverviewPage() {
                           {reg.fullName}
                         </p>
                         <p className="truncate text-xs text-[#75685D]">
-                          {formatIstDateTime(reg.createdAt)}
+                          {reg.awardCategory} · {formatIstDateTime(reg.createdAt)}
                         </p>
                       </div>
                       <StatusBadge status={reg.approvalStatus} />

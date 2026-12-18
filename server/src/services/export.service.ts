@@ -8,6 +8,10 @@ import ExcelJS from 'exceljs';
 import type { Response } from 'express';
 import mongoose from 'mongoose';
 import type { AppEnv } from '../config/env.js';
+import {
+  resolveStoredAwardCategory,
+  type ParticipantAwardCategory,
+} from '../constants/awards.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { DeviceRiskRecord } from '../models/DeviceRiskRecord.js';
@@ -22,6 +26,7 @@ import {
   type ArchiveStorageDriver,
 } from './archiveStorage.service.js';
 import { recordAuditLog } from './audit.service.js';
+import { getAuthoritativeAwardLeaderboard } from './leaderboard.service.js';
 
 export type ExportDataset =
   | 'participants'
@@ -31,6 +36,7 @@ export type ExportDataset =
   | 'codes'
   | 'audit_logs'
   | 'device_risks'
+  | 'leaderboard'
   | 'complete_report';
 
 export type ExportFormat = 'csv' | 'xlsx';
@@ -76,6 +82,7 @@ function getDatasetSpec(
           'Participant ID',
           'Full Name',
           'Slug',
+          'Award Category',
           'Email',
           'Phone',
           'Instagram URL',
@@ -99,6 +106,7 @@ function getDatasetSpec(
               doc._id.toString(),
               doc.fullName,
               doc.slug,
+              resolveStoredAwardCategory(doc.awardCategory),
               doc.email,
               doc.phone,
               doc.instagramUrl,
@@ -157,11 +165,24 @@ function getDatasetSpec(
           'Voter Email',
           'Participant ID',
           'Participant Name',
+          'Award Category',
           'Export Batch ID',
           'Voted At',
           'Deleted At',
         ],
         streamRows: async (onRow) => {
+          const categoryMap = new Map<string, ParticipantAwardCategory>();
+          const infCursor = Influencer.find({})
+            .select('_id awardCategory')
+            .lean()
+            .cursor({ batchSize: 500 });
+          for await (const inf of infCursor) {
+            categoryMap.set(
+              inf._id.toString(),
+              resolveStoredAwardCategory(inf.awardCategory)
+            );
+          }
+
           let count = 0;
           const cursor = Vote.find(activeFilter)
             .sort({ _id: 1 })
@@ -176,6 +197,7 @@ function getDatasetSpec(
               doc.voterEmail,
               doc.influencerId.toString(),
               doc.influencerNameSnapshot,
+              categoryMap.get(doc.influencerId.toString()) ?? 'Unassigned',
               doc.exportBatchId ? doc.exportBatchId.toString() : '',
               doc.votedAt,
               doc.deletedAt ?? '',
@@ -334,6 +356,43 @@ function getDatasetSpec(
           return count;
         },
       };
+
+    case 'leaderboard':
+      return {
+        sheetName: 'AwardsLeaderboard',
+        headers: [
+          'Award Category',
+          'Rank',
+          'Participant ID',
+          'Full Name',
+          'Slug',
+          'Approval Status',
+          'Active Votes',
+          'Latest Vote At',
+          'Is Current Leader',
+        ],
+        streamRows: async (onRow) => {
+          const result = await getAuthoritativeAwardLeaderboard();
+          let count = 0;
+          for (const bucket of result.categories) {
+            for (const entry of bucket.entries) {
+              count += 1;
+              await onRow([
+                bucket.category,
+                entry.rank,
+                entry.influencerId,
+                entry.fullName,
+                entry.slug,
+                entry.approvalStatus,
+                entry.voteCount,
+                entry.latestVoteAt ?? '',
+                entry.isLeader,
+              ]);
+            }
+          }
+          return count;
+        },
+      };
   }
 }
 
@@ -447,6 +506,7 @@ export async function streamDirectDatasetExport(params: {
     dataset === 'complete_report'
       ? [
           getDatasetSpec('participants', includeDeleted),
+          getDatasetSpec('leaderboard', includeDeleted),
           getDatasetSpec('votes', includeDeleted),
           getDatasetSpec('voters', includeDeleted),
           getDatasetSpec('mediators', includeDeleted),

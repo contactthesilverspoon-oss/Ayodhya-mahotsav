@@ -9,6 +9,13 @@ import {
 } from '../../components/admin/StateViews';
 import { StatusBadge } from '../../components/admin/StatusBadge';
 import { clientEnv } from '../../config/env';
+import {
+  ALL_PARTICIPANT_CATEGORIES,
+  AWARD_CATEGORIES,
+  UNASSIGNED_AWARD_CATEGORY,
+  type AwardCategory,
+  type ParticipantAwardCategory,
+} from '../../constants/awards';
 import { useStaffAuth } from '../../context/StaffAuthContext';
 import {
   apiClient,
@@ -29,6 +36,7 @@ interface InfluencerItem {
   id: string;
   fullName: string;
   slug: string;
+  awardCategory: ParticipantAwardCategory;
   profilePhotoUrl: string;
   instagramUrl: string;
   email: string;
@@ -73,6 +81,9 @@ export function StaffInfluencersPage() {
       : 'pending';
 
   const [activeTab, setActiveTab] = useState<InfluencerTab>(initialTab);
+  const [categoryFilter, setCategoryFilter] = useState<
+    'all' | ParticipantAwardCategory
+  >('all');
   const [items, setItems] = useState<InfluencerItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -92,11 +103,13 @@ export function StaffInfluencersPage() {
   // Edit details state
   const [editMode, setEditMode] = useState(false);
   const [editFullName, setEditFullName] = useState('');
+  const [editCategory, setEditCategory] = useState<AwardCategory | ''>('');
   const [editInstagramUrl, setEditInstagramUrl] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editBio, setEditBio] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [approveCategory, setApproveCategory] = useState<AwardCategory | ''>('');
 
   // Reject form state
   const [showRejectBox, setShowRejectBox] = useState(false);
@@ -126,6 +139,7 @@ export function StaffInfluencersPage() {
           page,
           limit: 15,
           ...(activeTab !== 'all' ? { status: activeTab } : {}),
+          ...(categoryFilter !== 'all' ? { category: categoryFilter } : {}),
           ...(searchQuery ? { search: searchQuery } : {}),
         },
       });
@@ -137,7 +151,7 @@ export function StaffInfluencersPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, activeTab, searchQuery]);
+  }, [page, activeTab, categoryFilter, searchQuery]);
 
   useEffect(() => {
     void loadInfluencers();
@@ -159,6 +173,13 @@ export function StaffInfluencersPage() {
       const inf = res.data.influencer;
       setDetail(inf);
       setEditFullName(inf.fullName);
+      const validCat = (AWARD_CATEGORIES as readonly string[]).includes(
+        inf.awardCategory
+      )
+        ? (inf.awardCategory as AwardCategory)
+        : '';
+      setEditCategory(validCat);
+      setApproveCategory(validCat);
       setEditInstagramUrl(inf.instagramUrl);
       setEditEmail(inf.email);
       setEditPhone(inf.phone);
@@ -179,6 +200,7 @@ export function StaffInfluencersPage() {
     try {
       await apiClient.patch(`/admin/influencers/${detail.id}`, {
         fullName: editFullName.trim(),
+        ...(editCategory ? { awardCategory: editCategory } : {}),
         instagramUrl: editInstagramUrl.trim(),
         email: editEmail.trim(),
         phone: editPhone.trim(),
@@ -200,7 +222,11 @@ export function StaffInfluencersPage() {
 
     try {
       if (confirmAction.type === 'approve') {
-        await apiClient.patch(`/admin/influencers/${detail.id}/approve`, {});
+        await apiClient.patch(`/admin/influencers/${detail.id}/approve`, {
+          ...(approveCategory && approveCategory !== detail.awardCategory
+            ? { awardCategory: approveCategory }
+            : {}),
+        });
       } else if (confirmAction.type === 'reject') {
         await apiClient.patch(`/admin/influencers/${detail.id}/reject`, {
           reason: rejectReason.trim(),
@@ -296,28 +322,49 @@ export function StaffInfluencersPage() {
           ))}
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            setPage(1);
-            setSearchQuery(searchInput.trim());
-          }}
-          className="flex w-full gap-2 sm:w-auto"
-        >
-          <input
-            type="search"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Search name, email, phone..."
-            className="w-full rounded-lg border border-[#E5D8C0] bg-white px-3.5 py-2 text-sm focus:border-[#B4431F] focus:outline-none sm:w-64"
-          />
-          <button
-            type="submit"
-            className="rounded-lg bg-[#1F1A17] px-4 py-2 text-xs font-semibold uppercase tracking-wider text-[#FAF6EE]"
+        <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+          <select
+            aria-label="Filter by award category"
+            value={categoryFilter}
+            onChange={(e) => {
+              setPage(1);
+              setCategoryFilter(
+                e.target.value as 'all' | ParticipantAwardCategory
+              );
+            }}
+            className="rounded-lg border border-[#E5D8C0] bg-white px-3 py-2 text-sm focus:border-[#B4431F] focus:outline-none"
           >
-            Search
-          </button>
-        </form>
+            <option value="all">All Award Categories</option>
+            {ALL_PARTICIPANT_CATEGORIES.map((category) => (
+              <option key={category} value={category}>
+                {category}
+              </option>
+            ))}
+          </select>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setPage(1);
+              setSearchQuery(searchInput.trim());
+            }}
+            className="flex flex-1 gap-2 sm:flex-initial"
+          >
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search name, email, phone..."
+              className="w-full rounded-lg border border-[#E5D8C0] bg-white px-3.5 py-2 text-sm focus:border-[#B4431F] focus:outline-none sm:w-56"
+            />
+            <button
+              type="submit"
+              className="rounded-lg bg-[#1F1A17] px-4 py-2 text-xs font-semibold uppercase tracking-wider text-[#FAF6EE]"
+            >
+              Search
+            </button>
+          </form>
+        </div>
       </div>
 
       {error ? <ErrorBanner message={error} onRetry={() => void loadInfluencers()} /> : null}
@@ -336,6 +383,7 @@ export function StaffInfluencersPage() {
               <thead className="border-b border-[#E5D8C0] bg-[#F3ECDE] text-xs uppercase tracking-wider text-[#5A4F46]">
                 <tr>
                   <th className="px-4 py-3">Creator</th>
+                  <th className="px-4 py-3">Award Category</th>
                   <th className="px-4 py-3">Contact &amp; Instagram</th>
                   <th className="px-4 py-3">Assigned Mediator</th>
                   <th className="px-4 py-3">Registered (IST)</th>
@@ -365,6 +413,16 @@ export function StaffInfluencersPage() {
                       </div>
                     </td>
                     <td className="px-4 py-3.5 text-xs">
+                      <StatusBadge
+                        status={
+                          item.awardCategory === UNASSIGNED_AWARD_CATEGORY
+                            ? 'pending'
+                            : 'active'
+                        }
+                        label={item.awardCategory}
+                      />
+                    </td>
+                    <td className="px-4 py-3.5 text-xs">
                       <p className="text-[#1F1A17]">{item.email}</p>
                       <p className="text-[#5A4F46]">{item.phone}</p>
                       <a
@@ -373,7 +431,7 @@ export function StaffInfluencersPage() {
                         rel="noopener noreferrer"
                         className="mt-0.5 inline-block font-medium text-[#B4431F] hover:underline"
                       >
-                        Instagram Profile &nearr;
+                        Instagram Profile {'\u2197'}
                       </a>
                     </td>
                     <td className="px-4 py-3.5 text-xs">
@@ -482,6 +540,14 @@ export function StaffInfluencersPage() {
                         status={detail.isActive ? 'active' : 'inactive'}
                         label={detail.isActive ? 'Account Active' : 'Deactivated'}
                       />
+                      <StatusBadge
+                        status={
+                          detail.awardCategory === UNASSIGNED_AWARD_CATEGORY
+                            ? 'pending'
+                            : 'active'
+                        }
+                        label={`Category: ${detail.awardCategory}`}
+                      />
                     </div>
                     <p className="text-sm font-medium text-[#1F1A17]">
                       {detail.email} · {detail.phone}
@@ -493,7 +559,7 @@ export function StaffInfluencersPage() {
                         rel="noopener noreferrer"
                         className="font-semibold text-[#B4431F] hover:underline"
                       >
-                        {detail.instagramUrl} &nearr;
+                        {detail.instagramUrl} {'\u2197'}
                       </a>
                     </p>
                     {detail.bio ? (
@@ -568,6 +634,31 @@ export function StaffInfluencersPage() {
                               onChange={(e) => setEditFullName(e.target.value)}
                               className="mt-1 w-full rounded border border-[#E5D8C0] px-2.5 py-1.5 text-sm"
                             />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold uppercase text-[#5A4F46]">
+                              Award Category
+                            </label>
+                            <select
+                              value={editCategory}
+                              onChange={(e) =>
+                                setEditCategory(
+                                  e.target.value as AwardCategory | ''
+                                )
+                              }
+                              className="mt-1 w-full rounded border border-[#E5D8C0] bg-white px-2.5 py-1.5 text-sm"
+                            >
+                              <option value="">
+                                {detail.awardCategory === UNASSIGNED_AWARD_CATEGORY
+                                  ? '-- Assign Award Category --'
+                                  : '-- Select Award Category --'}
+                              </option>
+                              {AWARD_CATEGORIES.map((category) => (
+                                <option key={category} value={category}>
+                                  {category}
+                                </option>
+                              ))}
+                            </select>
                           </div>
                           <div>
                             <label className="block text-[11px] font-semibold uppercase text-[#5A4F46]">
@@ -667,6 +758,36 @@ export function StaffInfluencersPage() {
                             Confirm Rejection
                           </button>
                         </div>
+                      </div>
+                    ) : null}
+
+                    {detail.approvalStatus === 'pending' ? (
+                      <div className="rounded-xl border border-[#E5D8C0] bg-white p-4 text-xs">
+                        <label className="block font-semibold uppercase tracking-wider text-[#5A4F46]">
+                          Award Category for Approval
+                        </label>
+                        <p className="mt-1 text-[#75685D]">
+                          Selected by participant:{' '}
+                          <strong className="text-[#1F1A17]">
+                            {detail.awardCategory}
+                          </strong>
+                          . You may confirm or update it before approving.
+                        </p>
+                        <select
+                          aria-label="Award Category for Approval"
+                          value={approveCategory}
+                          onChange={(e) =>
+                            setApproveCategory(e.target.value as AwardCategory | '')
+                          }
+                          className="mt-2 w-full rounded border border-[#E5D8C0] bg-[#FAF6EE]/50 px-3 py-2 text-sm sm:max-w-sm"
+                        >
+                          <option value="">-- Keep Unassigned / Select Award --</option>
+                          {AWARD_CATEGORIES.map((category) => (
+                            <option key={category} value={category}>
+                              {category}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                     ) : null}
 
@@ -782,7 +903,7 @@ export function StaffInfluencersPage() {
         }
         description={
           confirmAction?.type === 'approve'
-            ? `Approving ${detail?.fullName} activates their unique voting link (/vote/${detail?.slug}).`
+            ? `Approving ${detail?.fullName} (${approveCategory || detail?.awardCategory}) activates their unique voting link (/vote/${detail?.slug}).`
             : confirmAction?.type === 'reject'
               ? `Rejecting ${detail?.fullName} keeps their voting link disabled and records your rejection reason.`
               : confirmAction?.type === 'softDelete'

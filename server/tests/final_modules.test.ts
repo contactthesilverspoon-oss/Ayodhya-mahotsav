@@ -217,6 +217,7 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
       .send({
         accessCode: accessCode1,
         fullName: 'Aarav Sharma',
+        awardCategory: 'Best Influencer Award',
         profilePhotoUrl: 'https://evil.example.com/photo.jpg',
         instagramUrl: 'https://instagram.com/aarav.official',
         email: 'aarav@example.test',
@@ -232,6 +233,7 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
       .send({
         accessCode: accessCode1,
         fullName: 'Aarav Sharma',
+        awardCategory: 'Best Content Creator Award',
         profilePhotoUrl:
           'https://res.cloudinary.com/testcloud/image/upload/v1/sample.jpg',
         instagramUrl: 'https://instagram.com/aarav.official',
@@ -250,6 +252,7 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
       .send({
         accessCode: accessCode2,
         fullName: 'Aarav Clone',
+        awardCategory: 'Best Vlogger Award',
         profilePhotoUrl:
           'https://res.cloudinary.com/testcloud/image/upload/v1/sample2.jpg',
         instagramUrl: 'https://instagram.com/aarav.clone',
@@ -370,6 +373,7 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
       .send({
         accessCode: meeraCode,
         fullName: 'Meera Dev',
+        awardCategory: 'Best Influencer Award',
         profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/v1/meera.jpg',
         instagramUrl: 'https://instagram.com/meera.dev',
         email: 'meera@example.test',

@@ -33,6 +33,11 @@ const StaffInfluencersPage = lazy(() =>
     default: mod.StaffInfluencersPage,
   }))
 );
+const AdminAwardsPage = lazy(() =>
+  import('./pages/admin/AdminAwardsPage').then((mod) => ({
+    default: mod.AdminAwardsPage,
+  }))
+);
 const AdminVotersPage = lazy(() =>
   import('./pages/admin/AdminVotersPage').then((mod) => ({
     default: mod.AdminVotersPage,
@@ -96,6 +101,7 @@ export function App() {
               <Route path="mediators" element={<AdminMediatorsPage />} />
               <Route path="codes" element={<StaffAccessCodesPage />} />
               <Route path="influencers" element={<StaffInfluencersPage />} />
+              <Route path="awards" element={<AdminAwardsPage />} />
               <Route path="voters" element={<AdminVotersPage />} />
               <Route path="exports" element={<AdminExportsPage />} />
               <Route path="event" element={<AdminEventPage />} />

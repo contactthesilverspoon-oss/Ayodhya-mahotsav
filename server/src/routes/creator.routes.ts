@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { AppEnv } from '../config/env.js';
+import { AWARD_CATEGORIES } from '../constants/awards.js';
 import { createAuthRateLimiter } from '../middleware/security.js';
 import {
   redeemCodeAndRegisterInfluencer,
@@ -14,6 +15,10 @@ const validateCodeSchema = z.object({
 
 const registerCreatorSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
+  awardCategory: z.enum(AWARD_CATEGORIES, {
+    message:
+      'Please choose one valid award category: Best Influencer Award, Best Vlogger Award, or Best Content Creator Award.',
+  }),
   profilePhotoUrl: z
     .string()
     .trim()
@@ -82,6 +87,7 @@ export function createCreatorRouter(env: AppEnv): Router {
         registration: {
           id: influencer._id.toString(),
           fullName: influencer.fullName,
+          awardCategory: influencer.awardCategory,
           approvalStatus: influencer.approvalStatus,
           message:
             'Registration submitted successfully. Your public voting link will be activated after administrator review.',

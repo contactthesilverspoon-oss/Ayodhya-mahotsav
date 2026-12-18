@@ -2,6 +2,11 @@ import mongoose from 'mongoose';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { AppEnv } from '../config/env.js';
+import {
+  ALL_PARTICIPANT_CATEGORIES,
+  UNASSIGNED_AWARD_CATEGORY,
+  resolveStoredAwardCategory,
+} from '../constants/awards.js';
 import { requireStaffAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { Influencer } from '../models/Influencer.js';
@@ -171,6 +176,8 @@ export function createStaffRouter(env: AppEnv): Router {
         ['pending', 'approved', 'rejected'].includes(req.query.status)
           ? req.query.status
           : undefined;
+      const categoryParam =
+        typeof req.query.category === 'string' ? req.query.category.trim() : '';
       const searchParam =
         typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
@@ -184,15 +191,40 @@ export function createStaffRouter(env: AppEnv): Router {
       if (status) {
         filter.approvalStatus = status;
       }
+      if (
+        categoryParam.length > 0 &&
+        (ALL_PARTICIPANT_CATEGORIES as readonly string[]).includes(categoryParam)
+      ) {
+        if (categoryParam === UNASSIGNED_AWARD_CATEGORY) {
+          filter.$and = [
+            {
+              $or: [
+                { awardCategory: UNASSIGNED_AWARD_CATEGORY },
+                { awardCategory: null },
+                { awardCategory: mongoose.trusted({ $exists: false }) },
+              ],
+            },
+          ];
+        } else {
+          filter.awardCategory = categoryParam;
+        }
+      }
       if (searchParam.length > 0) {
         const rx = new RegExp(escapeRegExp(searchParam.slice(0, 80)), 'i');
-        filter.$or = [
-          { fullName: rx },
-          { email: rx },
-          { phone: rx },
-          { slug: rx },
-          { instagramUrl: rx },
-        ];
+        const searchCond = {
+          $or: [
+            { fullName: rx },
+            { email: rx },
+            { phone: rx },
+            { slug: rx },
+            { instagramUrl: rx },
+          ],
+        };
+        if (Array.isArray(filter.$and)) {
+          (filter.$and as unknown[]).push(searchCond);
+        } else {
+          Object.assign(filter, searchCond);
+        }
       }
 
       const [items, total] = await Promise.all([
@@ -228,6 +260,7 @@ export function createStaffRouter(env: AppEnv): Router {
             id: item._id.toString(),
             fullName: item.fullName,
             slug: item.slug,
+            awardCategory: resolveStoredAwardCategory(item.awardCategory),
             profilePhotoUrl: item.profilePhotoUrl,
             instagramUrl: item.instagramUrl,
             email: item.email,
@@ -296,6 +329,7 @@ export function createStaffRouter(env: AppEnv): Router {
           id: item._id.toString(),
           fullName: item.fullName,
           slug: item.slug,
+          awardCategory: resolveStoredAwardCategory(item.awardCategory),
           profilePhotoUrl: item.profilePhotoUrl,
           instagramUrl: item.instagramUrl,
           email: item.email,

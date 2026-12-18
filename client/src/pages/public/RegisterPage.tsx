@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { clientEnv } from '../../config/env';
+import { AWARD_CATEGORIES, type AwardCategory } from '../../constants/awards';
 import { apiClient, getApiErrorMessage } from '../../lib/api';
 
 interface CloudinaryUploadParams {
@@ -27,6 +28,7 @@ export function RegisterPage() {
 
   // Step 2: Registration form
   const [fullName, setFullName] = useState('');
+  const [awardCategory, setAwardCategory] = useState<AwardCategory | ''>('');
   const [instagramUrl, setInstagramUrl] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -45,6 +47,7 @@ export function RegisterPage() {
   const [submittedRecord, setSubmittedRecord] = useState<{
     id: string;
     fullName: string;
+    awardCategory: string;
     message: string;
   } | null>(null);
 
@@ -152,6 +155,10 @@ export function RegisterPage() {
       setSubmitError('Please enter your full name.');
       return;
     }
+    if (!awardCategory) {
+      setSubmitError('Please choose your award category before submitting.');
+      return;
+    }
     if (!uploadedPhotoUrl) {
       setSubmitError('Please upload a profile photograph before submitting.');
       return;
@@ -177,11 +184,13 @@ export function RegisterPage() {
         registration: {
           id: string;
           fullName: string;
+          awardCategory: string;
           approvalStatus: string;
           message: string;
         };
       }>('/creators/register', {
         fullName: fullName.trim(),
+        awardCategory,
         profilePhotoUrl: uploadedPhotoUrl,
         ...(uploadedPhotoPublicId ? { profilePhotoPublicId: uploadedPhotoPublicId } : {}),
         instagramUrl: instagramUrl.trim(),
@@ -194,6 +203,7 @@ export function RegisterPage() {
       setSubmittedRecord({
         id: res.data.registration.id,
         fullName: res.data.registration.fullName,
+        awardCategory: res.data.registration.awardCategory,
         message: res.data.registration.message,
       });
     } catch (err) {
@@ -239,6 +249,12 @@ export function RegisterPage() {
                 Registration ID:{' '}
                 <span className="font-mono font-semibold text-[#1F1A17]">
                   {submittedRecord.id}
+                </span>
+              </p>
+              <p className="mt-1">
+                Award Category:{' '}
+                <span className="font-semibold text-[#1F1A17]">
+                  {submittedRecord.awardCategory}
                 </span>
               </p>
               <p className="mt-1">
@@ -341,6 +357,32 @@ export function RegisterPage() {
               </div>
 
               <div>
+                <label
+                  htmlFor="award-category-select"
+                  className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                >
+                  Choose Your Award Category *
+                </label>
+                <select
+                  id="award-category-select"
+                  required
+                  disabled={submitting}
+                  value={awardCategory}
+                  onChange={(e) =>
+                    setAwardCategory(e.target.value as AwardCategory | '')
+                  }
+                  className="mt-1.5 w-full rounded-lg border border-[#E5D8C0] bg-white px-3.5 py-2.5 text-sm focus:border-[#B4431F] focus:outline-none"
+                >
+                  <option value="">-- Select Award Category --</option>
+                  {AWARD_CATEGORIES.map((category) => (
+                    <option key={category} value={category}>
+                      {category}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]">
                   Profile Photograph * (JPG, PNG, WebP · max 5 MB)
                 </label>
@@ -439,7 +481,7 @@ export function RegisterPage() {
 
               <button
                 type="submit"
-                disabled={submitting || uploadingPhoto || !uploadedPhotoUrl}
+                disabled={submitting || uploadingPhoto || !uploadedPhotoUrl || !awardCategory}
                 className="w-full rounded-lg bg-[#B4431F] px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#FAF6EE] hover:bg-[#8E3012] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {submitting ? 'Submitting Registration...' : 'Submit Registration'}

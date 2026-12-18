@@ -233,6 +233,7 @@ describe('Stage 3 — Admin, Mediator & Creator Management Integration Tests', (
       .set('X-CSRF-Token', creatorCsrf)
       .send({
         fullName: 'Meera Kapoor',
+        awardCategory: 'Best Influencer Award',
         profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/meera.jpg',
         instagramUrl: 'https://instagram.com/meera_kapoor',
         email: 'meera@creator.test',
@@ -252,6 +253,7 @@ describe('Stage 3 — Admin, Mediator & Creator Management Integration Tests', (
       .set('X-CSRF-Token', creatorCsrf)
       .send({
         fullName: 'Rejected Demo',
+        awardCategory: 'Best Vlogger Award',
         profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/rej.jpg',
         instagramUrl: 'https://instagram.com/rejected_demo',
         email: 'rejected@creator.test',

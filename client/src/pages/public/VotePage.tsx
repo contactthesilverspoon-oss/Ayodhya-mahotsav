@@ -42,6 +42,7 @@ declare global {
 interface PublicParticipant {
   slug: string;
   fullName: string;
+  awardCategory?: string;
   profilePhotoUrl: string;
   instagramUrl: string;
   bio: string | null;
@@ -382,14 +383,21 @@ export function VotePage() {
               <h1 className="mt-4 font-display text-3xl font-bold text-[#1F1A17] sm:text-4xl">
                 {participant.fullName}
               </h1>
-              <a
-                href={participant.instagramUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mt-2 inline-block text-xs font-semibold uppercase tracking-wider text-[#B4431F] hover:underline"
-              >
-                View Instagram Profile &nearr;
-              </a>
+              {participant.awardCategory && participant.awardCategory !== 'Unassigned' ? (
+                <p className="mt-2 inline-flex rounded-full border border-[#C58B2A]/50 bg-white px-3 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#8E3012]">
+                  {participant.awardCategory}
+                </p>
+              ) : null}
+              <div>
+                <a
+                  href={participant.instagramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-2 inline-block text-xs font-semibold uppercase tracking-wider text-[#B4431F] hover:underline"
+                >
+                  View Instagram Profile {'\u2197'}
+                </a>
+              </div>
               {participant.bio ? (
                 <p className="mx-auto mt-4 max-w-md text-sm leading-relaxed text-[#4A4039]">
                   {participant.bio}

@@ -238,6 +238,7 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
       .set('X-CSRF-Token', creatorCsrf)
       .send({
         fullName,
+        awardCategory: 'Best Influencer Award',
         profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/sample.jpg',
         instagramUrl: `https://instagram.com/${fullName.toLowerCase().replace(/\s+/g, '_')}`,
         email: `${fullName.toLowerCase().replace(/\s+/g, '.')}@creator.test`,
@@ -289,6 +290,7 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
       .set('X-CSRF-Token', creatorCsrf)
       .send({
         fullName: 'Invalid Attempt',
+        awardCategory: 'Best Influencer Award',
         profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/sample.jpg',
         instagramUrl: 'https://instagram.com/invalid_attempt',
         email: 'invalid@creator.test',
@@ -313,6 +315,7 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
       .set('X-CSRF-Token', creatorCsrf)
       .send({
         fullName: 'Expired Creator',
+        awardCategory: 'Best Vlogger Award',
         profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/sample.jpg',
         instagramUrl: 'https://instagram.com/expired_creator',
         email: 'expired@creator.test',
@@ -338,6 +341,7 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
       .set('X-CSRF-Token', creatorCsrf)
       .send({
         fullName: 'Revoked Creator',
+        awardCategory: 'Best Content Creator Award',
         profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/sample.jpg',
         instagramUrl: 'https://instagram.com/revoked_creator',
         email: 'revoked@creator.test',
@@ -353,6 +357,7 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
       .set('X-CSRF-Token', creatorCsrf)
       .send({
         fullName: 'Pending Star',
+        awardCategory: 'Best Influencer Award',
         profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/sample.jpg',
         instagramUrl: 'https://instagram.com/pending_star',
         email: 'pending@creator.test',
@@ -394,6 +399,7 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
       .set('X-CSRF-Token', creatorCsrf)
       .send({
         fullName: 'Reuse Attempt',
+        awardCategory: 'Best Influencer Award',
         profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/sample.jpg',
         instagramUrl: 'https://instagram.com/reuse_attempt',
         email: 'reuse@creator.test',
@@ -753,6 +759,7 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
         .set('X-CSRF-Token', csrf1)
         .send({
           fullName: 'Race Creator One',
+          awardCategory: 'Best Influencer Award',
           profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/a.jpg',
           instagramUrl: 'https://instagram.com/race_one',
           email: 'race1@creator.test',
@@ -764,6 +771,7 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
         .set('X-CSRF-Token', csrf2)
         .send({
           fullName: 'Race Creator Two',
+          awardCategory: 'Best Vlogger Award',
           profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/b.jpg',
           instagramUrl: 'https://instagram.com/race_two',
           email: 'race2@creator.test',

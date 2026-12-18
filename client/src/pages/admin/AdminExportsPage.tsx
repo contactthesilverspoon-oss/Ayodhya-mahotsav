@@ -16,6 +16,7 @@ import {
 
 type DatasetOption =
   | 'participants'
+  | 'leaderboard'
   | 'voters'
   | 'votes'
   | 'mediators'
@@ -268,6 +269,7 @@ export function AdminExportsPage() {
             >
               <option value="complete_report">Complete Report (All Operational Datasets)</option>
               <option value="participants">Participants</option>
+              <option value="leaderboard">Awards &amp; Winners Leaderboard</option>
               <option value="voters">Voter Identity Ledger (Protected Prefix)</option>
               <option value="votes">Vote Records</option>
               <option value="mediators">Mediators</option>

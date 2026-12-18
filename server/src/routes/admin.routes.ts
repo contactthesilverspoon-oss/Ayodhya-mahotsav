@@ -2,6 +2,11 @@ import mongoose from 'mongoose';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { AppEnv } from '../config/env.js';
+import {
+  ALL_PARTICIPANT_CATEGORIES,
+  AWARD_CATEGORIES,
+  resolveStoredAwardCategory,
+} from '../constants/awards.js';
 import { requireStaffAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { AuditLog } from '../models/AuditLog.js';
@@ -29,6 +34,7 @@ import {
   verifyArchiveBatchFile,
 } from '../services/export.service.js';
 import type { ArchiveStorageDriver } from '../services/archiveStorage.service.js';
+import { getAuthoritativeAwardLeaderboard } from '../services/leaderboard.service.js';
 import { resolveStaffActorsByIds } from '../services/staffLookup.service.js';
 import { invalidatePublicInfluencerCache } from './public.routes.js';
 import { hashPassword } from '../utils/crypto.js';
@@ -90,8 +96,15 @@ const rejectInfluencerSchema = z.object({
   reason: z.string().trim().min(3).max(500),
 });
 
+const approveInfluencerSchema = z
+  .object({
+    awardCategory: z.enum(AWARD_CATEGORIES).optional(),
+  })
+  .optional();
+
 const updateInfluencerSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
+  awardCategory: z.enum(AWARD_CATEGORIES).optional(),
   bio: z.string().trim().max(500).nullable().optional(),
   instagramUrl: z.string().trim().url().max(300).optional(),
   email: z.string().trim().email().max(254).optional(),
@@ -146,6 +159,7 @@ export function createAdminRouter(
         eventStatus,
         recentActivity,
         recentRegistrations,
+        leaderboardSummary,
       ] = await Promise.all([
         Influencer.countDocuments({ deletedAt: null }),
         Influencer.countDocuments({ approvalStatus: 'approved', deletedAt: null }),
@@ -170,8 +184,9 @@ export function createAdminRouter(
         Influencer.find({ deletedAt: null })
           .sort({ createdAt: -1 })
           .limit(5)
-          .select('fullName instagramUrl approvalStatus createdAt')
+          .select('fullName awardCategory instagramUrl approvalStatus createdAt')
           .lean(),
+        getAuthoritativeAwardLeaderboard(),
       ]);
 
       const actorMap = await resolveStaffActorsByIds(
@@ -213,9 +228,16 @@ export function createAdminRouter(
         recentRegistrations: recentRegistrations.map((reg) => ({
           id: reg._id.toString(),
           fullName: reg.fullName,
+          awardCategory: resolveStoredAwardCategory(reg.awardCategory),
           instagramUrl: reg.instagramUrl,
           approvalStatus: reg.approvalStatus,
           createdAt: reg.createdAt.toISOString(),
+        })),
+        categorySummary: leaderboardSummary.categories.map((cat) => ({
+          category: cat.category,
+          participantCount: cat.participantCount,
+          approvedCount: cat.approvedCount,
+          totalVotes: cat.totalVotes,
         })),
       });
     } catch (err) {
@@ -573,28 +595,48 @@ export function createAdminRouter(
       if (!mongoose.isValidObjectId(id)) {
         throw new AppError('Invalid influencer ID.', 400, 'INVALID_ID');
       }
+      const parsed = approveInfluencerSchema.parse(req.body);
 
-      const updated = await Influencer.findOneAndUpdate(
-        { _id: id, deletedAt: null },
-        {
-          $set: {
-            approvalStatus: 'approved',
-            rejectionReason: null,
-            reviewedById: new mongoose.Types.ObjectId(req.staffUser!.id),
-            reviewedByRole: 'admin',
-            reviewedAt: new Date(),
-            publicLinkActive: true,
-            isActive: true,
-          },
-        },
-        { returnDocument: 'after' }
-      );
-
-      if (!updated) {
+      const existing = await Influencer.findOne({ _id: id, deletedAt: null });
+      if (!existing) {
         throw new AppError('Influencer not found.', 404, 'INFLUENCER_NOT_FOUND');
       }
 
+      const oldCategory = resolveStoredAwardCategory(existing.awardCategory);
+      const nextCategory = parsed?.awardCategory ?? oldCategory;
+
+      existing.approvalStatus = 'approved';
+      existing.rejectionReason = null;
+      existing.reviewedById = new mongoose.Types.ObjectId(req.staffUser!.id);
+      existing.reviewedByRole = 'admin';
+      existing.reviewedAt = new Date();
+      existing.publicLinkActive = true;
+      existing.isActive = true;
+      existing.awardCategory = nextCategory;
+
+      const updated = await existing.save();
       invalidatePublicInfluencerCache(updated.slug);
+
+      if (parsed?.awardCategory && parsed.awardCategory !== oldCategory) {
+        await recordAuditLog({
+          actorId: req.staffUser!.id,
+          actorRole: 'admin',
+          action: 'INFLUENCER_CATEGORY_CHANGED',
+          targetType: 'Influencer',
+          targetId: updated._id.toString(),
+          outcome: 'success',
+          metadata: {
+            oldCategory,
+            newCategory: parsed.awardCategory,
+            approvalStatus: updated.approvalStatus,
+            adminId: req.staffUser!.id,
+            adminName: req.staffUser!.name,
+            adminEmail: req.staffUser!.email,
+            changedAt: new Date().toISOString(),
+          },
+          ipHash: req.ipHash ?? null,
+        });
+      }
 
       await recordAuditLog({
         actorId: req.staffUser!.id,
@@ -603,7 +645,7 @@ export function createAdminRouter(
         targetType: 'Influencer',
         targetId: updated._id.toString(),
         outcome: 'success',
-        metadata: { slug: updated.slug },
+        metadata: { slug: updated.slug, awardCategory: nextCategory },
         ipHash: req.ipHash ?? null,
       });
 
@@ -612,6 +654,7 @@ export function createAdminRouter(
         influencer: {
           id: updated._id.toString(),
           slug: updated.slug,
+          awardCategory: resolveStoredAwardCategory(updated.awardCategory),
           approvalStatus: updated.approvalStatus,
           publicLinkActive: updated.publicLinkActive,
         },
@@ -697,10 +740,15 @@ export function createAdminRouter(
       }
 
       const changedFields: string[] = [];
+      const oldCategory = resolveStoredAwardCategory(existing.awardCategory);
 
       if (parsed.fullName !== undefined) {
         existing.fullName = parsed.fullName;
         changedFields.push('fullName');
+      }
+      if (parsed.awardCategory !== undefined) {
+        existing.awardCategory = parsed.awardCategory;
+        changedFields.push('awardCategory');
       }
       if (parsed.bio !== undefined) {
         existing.bio = parsed.bio;
@@ -738,6 +786,27 @@ export function createAdminRouter(
       await existing.save();
       invalidatePublicInfluencerCache(existing.slug);
 
+      if (parsed.awardCategory !== undefined && parsed.awardCategory !== oldCategory) {
+        await recordAuditLog({
+          actorId: req.staffUser!.id,
+          actorRole: 'admin',
+          action: 'INFLUENCER_CATEGORY_CHANGED',
+          targetType: 'Influencer',
+          targetId: existing._id.toString(),
+          outcome: 'success',
+          metadata: {
+            oldCategory,
+            newCategory: parsed.awardCategory,
+            approvalStatus: existing.approvalStatus,
+            adminId: req.staffUser!.id,
+            adminName: req.staffUser!.name,
+            adminEmail: req.staffUser!.email,
+            changedAt: new Date().toISOString(),
+          },
+          ipHash: req.ipHash ?? null,
+        });
+      }
+
       await recordAuditLog({
         actorId: req.staffUser!.id,
         actorRole: 'admin',
@@ -754,6 +823,7 @@ export function createAdminRouter(
         influencer: {
           id: existing._id.toString(),
           fullName: existing.fullName,
+          awardCategory: resolveStoredAwardCategory(existing.awardCategory),
           bio: existing.bio,
           instagramUrl: existing.instagramUrl,
           email: existing.email,
@@ -1000,6 +1070,22 @@ export function createAdminRouter(
         ]),
       ]);
 
+      const summaryIds = participantSummary.map((p) => p._id);
+      const summaryInfluencers =
+        summaryIds.length > 0
+          ? await Influencer.find({
+              _id: mongoose.trusted({ $in: summaryIds }),
+            })
+              .select('awardCategory')
+              .lean()
+          : [];
+      const summaryCategoryMap = new Map(
+        summaryInfluencers.map((inf) => [
+          inf._id.toString(),
+          resolveStoredAwardCategory(inf.awardCategory),
+        ])
+      );
+
       res.json({
         ok: true,
         items: items.map((v) => ({
@@ -1017,6 +1103,7 @@ export function createAdminRouter(
         participantSummary: participantSummary.map((p) => ({
           influencerId: p._id.toString(),
           influencerName: p.influencerName,
+          awardCategory: summaryCategoryMap.get(p._id.toString()) ?? 'Unassigned',
           voteCount: p.voteCount,
           latestVoteAt: p.latestVoteAt.toISOString(),
         })),
@@ -1068,6 +1155,40 @@ export function createAdminRouter(
     }
   });
 
+  // Authoritative Awards & Winners Leaderboard (MongoDB Influencer.awardCategory only)
+  router.get('/awards/leaderboard', async (req, res, next) => {
+    try {
+      const categoryQuerySchema = z
+        .enum(['all', ...ALL_PARTICIPANT_CATEGORIES])
+        .optional();
+      const rawCat =
+        typeof req.query.category === 'string' && req.query.category.trim().length > 0
+          ? req.query.category.trim()
+          : undefined;
+      const selected = categoryQuerySchema.parse(rawCat);
+      const filterCat = selected && selected !== 'all' ? selected : undefined;
+
+      const [leaderboard, event] = await Promise.all([
+        getAuthoritativeAwardLeaderboard(filterCat),
+        getEventStatusSnapshot(env),
+      ]);
+
+      res.json({
+        ok: true,
+        event: {
+          eventName: event.eventName,
+          votingStatus: event.votingStatus,
+          timezone: event.timezone,
+          startAt: event.startAt,
+          endAt: event.endAt,
+        },
+        ...leaderboard,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Streaming Exports & Batch Archival
   router.get('/exports/download', async (req, res, next) => {
     try {
@@ -1079,6 +1200,7 @@ export function createAdminRouter(
         'codes',
         'audit_logs',
         'device_risks',
+        'leaderboard',
         'complete_report',
       ]);
       const formatSchema = z.enum(['csv', 'xlsx']).default('csv');

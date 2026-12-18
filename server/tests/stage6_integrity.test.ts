@@ -367,6 +367,7 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
       .send({
         accessCode: plainCode,
         fullName: 'Bad Raw Upload',
+        awardCategory: 'Best Influencer Award',
         profilePhotoUrl: 'https://res.cloudinary.com/mycloud/raw/upload/v1/payload.html',
         instagramUrl: 'https://instagram.com/bad.raw',
         email: 'badraw@example.test',
@@ -381,6 +382,7 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
       .send({
         accessCode: plainCode,
         fullName: 'Bad SVG Upload',
+        awardCategory: 'Best Vlogger Award',
         profilePhotoUrl: 'https://res.cloudinary.com/mycloud/image/upload/v1/xss.svg',
         instagramUrl: 'https://instagram.com/bad.svg',
         email: 'badsvg@example.test',
