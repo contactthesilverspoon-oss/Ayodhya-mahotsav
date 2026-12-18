@@ -16,10 +16,7 @@ export function AdminLoginPage() {
 
   useEffect(() => {
     if (!loading && user) {
-      navigate(
-        user.role === 'admin' ? '/admin/overview' : '/mediator/codes',
-        { replace: true }
-      );
+      navigate('/admin/overview', { replace: true });
     }
   }, [loading, user, navigate]);
 
@@ -44,10 +41,11 @@ export function AdminLoginPage() {
 
     try {
       const signedIn = await login(trimmedEmail, password);
-      navigate(
-        signedIn.role === 'admin' ? '/admin/overview' : '/mediator/codes',
-        { replace: true }
-      );
+      if (signedIn.role !== 'admin') {
+        navigate('/admin/overview', { replace: true });
+        return;
+      }
+      navigate('/admin/overview', { replace: true });
     } catch (err) {
       const code = getApiErrorCode(err);
       if (code === 'ACCOUNT_LOCKED') {
@@ -84,10 +82,10 @@ export function AdminLoginPage() {
 
         <div className="rounded-2xl border border-[#E5D8C0] bg-white p-6 shadow-xs sm:p-8">
           <h1 className="font-display text-3xl font-bold text-[#1F1A17]">
-            Staff Sign In
+            Administrator Sign In
           </h1>
           <p className="mt-1.5 text-sm text-[#5A4F46]">
-            Sign in with your seeded administrator or authorized mediator credentials.
+            Sign in with your administrator credentials.
           </p>
 
           {errorMessage ? (

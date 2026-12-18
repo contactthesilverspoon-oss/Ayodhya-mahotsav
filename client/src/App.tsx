@@ -18,16 +18,6 @@ const AdminOverviewPage = lazy(() =>
     default: mod.AdminOverviewPage,
   }))
 );
-const AdminMediatorsPage = lazy(() =>
-  import('./pages/admin/AdminMediatorsPage').then((mod) => ({
-    default: mod.AdminMediatorsPage,
-  }))
-);
-const StaffAccessCodesPage = lazy(() =>
-  import('./pages/admin/StaffAccessCodesPage').then((mod) => ({
-    default: mod.StaffAccessCodesPage,
-  }))
-);
 const StaffInfluencersPage = lazy(() =>
   import('./pages/admin/StaffInfluencersPage').then((mod) => ({
     default: mod.StaffInfluencersPage,
@@ -85,7 +75,7 @@ export function App() {
             {/* Module 3: Participant-Specific Voter Voting Page */}
             <Route path="/vote/:slug" element={<VotePage />} />
 
-            {/* Module 1: Staff Authentication & Private Admin/Mediator Dashboards */}
+            {/* Module 1: Staff Authentication & Private Admin Dashboard */}
             <Route path="/admin/login" element={<AdminLoginPage />} />
 
             <Route
@@ -98,8 +88,8 @@ export function App() {
             >
               <Route index element={<Navigate to="/admin/overview" replace />} />
               <Route path="overview" element={<AdminOverviewPage />} />
-              <Route path="mediators" element={<AdminMediatorsPage />} />
-              <Route path="codes" element={<StaffAccessCodesPage />} />
+              <Route path="mediators" element={<Navigate to="/admin/overview" replace />} />
+              <Route path="codes" element={<Navigate to="/admin/overview" replace />} />
               <Route path="influencers" element={<StaffInfluencersPage />} />
               <Route path="awards" element={<AdminAwardsPage />} />
               <Route path="voters" element={<AdminVotersPage />} />
@@ -109,18 +99,7 @@ export function App() {
               <Route path="device-risk" element={<AdminDeviceRiskPage />} />
             </Route>
 
-            <Route
-              path="/mediator"
-              element={
-                <RequireStaffAuth allowedRoles={['admin', 'mediator']}>
-                  <AdminLayout />
-                </RequireStaffAuth>
-              }
-            >
-              <Route index element={<Navigate to="/mediator/codes" replace />} />
-              <Route path="codes" element={<StaffAccessCodesPage />} />
-              <Route path="influencers" element={<StaffInfluencersPage />} />
-            </Route>
+            <Route path="/mediator/*" element={<Navigate to="/admin/login" replace />} />
 
             {/* Fallback */}
             <Route path="*" element={<Navigate to="/admin/login" replace />} />

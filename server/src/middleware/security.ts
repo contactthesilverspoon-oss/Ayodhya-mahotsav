@@ -171,6 +171,23 @@ export function createVoteRateLimiter(env?: AppEnv): RequestHandler {
   });
 }
 
+export function createRegistrationRateLimiter(env?: AppEnv): RequestHandler {
+  return rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 60,
+    keyGenerator: (req) => ipKeyGenerator(resolveTrustedClientIp(req, env), 56),
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: {
+      ok: false,
+      error: {
+        code: 'REGISTRATION_RATE_LIMIT_EXCEEDED',
+        message: 'Too many registration requests right now. Please wait a few minutes and retry.',
+      },
+    },
+  });
+}
+
 export function noSqlSanitizeMiddleware(
   req: Request,
   _res: Response,

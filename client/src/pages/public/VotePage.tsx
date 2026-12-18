@@ -357,7 +357,7 @@ export function VotePage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#FAF6EE] px-4 py-10 text-[#1F1A17] sm:py-14">
+    <div className="min-h-screen bg-[#FAF6EE] px-3 py-8 text-[#1F1A17] sm:px-4 sm:py-14">
       <div className="mx-auto w-full max-w-lg">
         <header className="mb-8 text-center">
           <div className="inline-flex items-center gap-2.5">
@@ -430,7 +430,7 @@ export function VotePage() {
             </div>
 
             {/* Voting Controls Area */}
-            <div className="space-y-5 p-6 sm:p-8">
+            <div className="space-y-5 p-5 sm:p-8">
               {eventState.votingStatus !== 'active' ? (
                 <div className="rounded-xl border border-[#E5D8C0] bg-[#FAF6EE] p-5 text-center">
                   <p className="text-xs font-semibold uppercase tracking-wider text-[#8E3012]">
@@ -507,8 +507,8 @@ export function VotePage() {
                       Google Sign-In is not configured (`VITE_GOOGLE_CLIENT_ID` is missing).
                     </div>
                   ) : (
-                    <div className="flex flex-col items-center gap-2">
-                      <div ref={googleBtnRef} />
+                    <div className="flex flex-col items-center gap-2 overflow-hidden">
+                      <div ref={googleBtnRef} className="max-w-full" />
                       {verifyingGoogle ? (
                         <p className="text-xs text-[#75685D]">
                           Verifying Google identity...
@@ -549,8 +549,8 @@ export function VotePage() {
                       Cloudflare Turnstile is not configured (`VITE_TURNSTILE_SITE_KEY` is missing).
                     </div>
                   ) : (
-                    <div className="flex flex-col items-center gap-2">
-                      <div ref={turnstileBoxRef} />
+                    <div className="flex flex-col items-center gap-2 overflow-hidden">
+                      <div ref={turnstileBoxRef} className="max-w-full" />
                       {turnstileError ? (
                         <p className="text-xs text-[#8E3012]">{turnstileError}</p>
                       ) : null}

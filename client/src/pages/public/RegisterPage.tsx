@@ -1,8 +1,31 @@
 import axios from 'axios';
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import { clientEnv } from '../../config/env';
 import { AWARD_CATEGORIES, type AwardCategory } from '../../constants/awards';
 import { apiClient, getApiErrorMessage } from '../../lib/api';
+
+declare global {
+  interface Window {
+    turnstile?: {
+      render: (
+        el: HTMLElement,
+        opts: {
+          sitekey: string;
+          callback: (token: string) => void;
+          'expired-callback'?: () => void;
+          'error-callback'?: () => void;
+        }
+      ) => string;
+      reset: (widgetId?: string) => void;
+    };
+  }
+}
 
 interface CloudinaryUploadParams {
   cloudName: string;
@@ -15,18 +38,85 @@ interface CloudinaryUploadParams {
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const TURNSTILE_SCRIPT_ID = 'cf-turnstile-sdk';
+
+async function verifyImageBinarySignature(file: File): Promise<boolean> {
+  const headerBuffer = await file.slice(0, 12).arrayBuffer();
+  const bytes = new Uint8Array(headerBuffer);
+  if (bytes.length < 12) {
+    return false;
+  }
+
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return true;
+  }
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return true;
+  }
+
+  // WebP: "RIFF" .... "WEBP"
+  const isRiff =
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46;
+  const isWebp =
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50;
+  return isRiff && isWebp;
+}
+
+function loadTurnstileScript(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const existing = document.getElementById(
+      TURNSTILE_SCRIPT_ID
+    ) as HTMLScriptElement | null;
+    if (existing) {
+      if (window.turnstile || existing.dataset.loaded === 'true') {
+        resolve();
+      } else {
+        existing.addEventListener('load', () => resolve(), { once: true });
+        existing.addEventListener(
+          'error',
+          () => reject(new Error('Failed to load Turnstile')),
+          { once: true }
+        );
+      }
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.id = TURNSTILE_SCRIPT_ID;
+    script.src =
+      'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    script.async = true;
+    script.defer = true;
+    script.addEventListener('load', () => {
+      script.dataset.loaded = 'true';
+      resolve();
+    });
+    script.addEventListener('error', () => {
+      reject(new Error('Failed to load Turnstile'));
+    });
+    document.head.appendChild(script);
+  });
+}
 
 export function RegisterPage() {
-  // Step 1: Code validation
-  const [accessCode, setAccessCode] = useState('');
-  const [validatingCode, setValidatingCode] = useState(false);
-  const [codeError, setCodeError] = useState<string | null>(null);
-  const [verifiedEntry, setVerifiedEntry] = useState<{
-    label: string;
-    expiresAt: string;
-  } | null>(null);
-
-  // Step 2: Registration form
   const [fullName, setFullName] = useState('');
   const [awardCategory, setAwardCategory] = useState<AwardCategory | ''>('');
   const [instagramUrl, setInstagramUrl] = useState('');
@@ -37,18 +127,16 @@ export function RegisterPage() {
   // Photo upload
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
   const photoPreviewRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (photoPreviewRef.current) {
-        URL.revokeObjectURL(photoPreviewRef.current);
-      }
-    };
-  }, []);
   const [uploadedPhotoUrl, setUploadedPhotoUrl] = useState('');
   const [uploadedPhotoPublicId, setUploadedPhotoPublicId] = useState('');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
+
+  // Bot protection
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileError, setTurnstileError] = useState<string | null>(null);
+  const turnstileBoxRef = useRef<HTMLDivElement | null>(null);
+  const turnstileWidgetIdRef = useRef<string | null>(null);
 
   // Submit
   const [submitting, setSubmitting] = useState(false);
@@ -60,51 +148,83 @@ export function RegisterPage() {
     message: string;
   } | null>(null);
 
-  const handleValidateCode = async (e: FormEvent) => {
-    e.preventDefault();
-    if (validatingCode) return;
+  useEffect(() => {
+    return () => {
+      if (photoPreviewRef.current) {
+        URL.revokeObjectURL(photoPreviewRef.current);
+      }
+    };
+  }, []);
 
-    const trimmed = accessCode.trim();
-    if (trimmed.length < 8) {
-      setCodeError('Please enter your complete mediator-provided registration code.');
+  useEffect(() => {
+    if (
+      submittedRecord ||
+      !clientEnv.turnstileSiteKey ||
+      !turnstileBoxRef.current
+    ) {
       return;
     }
 
-    setValidatingCode(true);
-    setCodeError(null);
-    try {
-      const res = await apiClient.post<{
-        ok: boolean;
-        valid: boolean;
-        label: string;
-        expiresAt: string;
-      }>('/creators/validate-code', { accessCode: trimmed });
-
-      setVerifiedEntry({
-        label: res.data.label,
-        expiresAt: res.data.expiresAt,
+    let cancelled = false;
+    loadTurnstileScript()
+      .then(() => {
+        if (cancelled || !window.turnstile || !turnstileBoxRef.current) return;
+        turnstileBoxRef.current.innerHTML = '';
+        turnstileWidgetIdRef.current = window.turnstile.render(
+          turnstileBoxRef.current,
+          {
+            sitekey: clientEnv.turnstileSiteKey,
+            callback: (tok) => {
+              setTurnstileToken(tok);
+              setTurnstileError(null);
+            },
+            'expired-callback': () => setTurnstileToken(null),
+            'error-callback': () => {
+              setTurnstileToken(null);
+              setTurnstileError(
+                'Security verification failed. Please reload the check.'
+              );
+            },
+          }
+        );
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTurnstileError('Unable to load Cloudflare Turnstile check.');
+        }
       });
-    } catch (err) {
-      setCodeError(
-        getApiErrorMessage(err, 'Unable to verify access code. Please check and retry.')
-      );
-    } finally {
-      setValidatingCode(false);
-    }
-  };
+
+    return () => {
+      cancelled = true;
+    };
+  }, [submittedRecord]);
 
   const handlePhotoSelect = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
     if (!file) return;
 
     setPhotoError(null);
 
     if (!ALLOWED_MIME_TYPES.has(file.type)) {
-      setPhotoError('Please choose a JPG, PNG, or WebP image file.');
+      inputEl.value = '';
+      setPhotoError('Please choose a valid JPG, PNG, or WebP image file.');
       return;
     }
-    if (file.size > MAX_FILE_BYTES) {
-      setPhotoError('Profile photograph must be 5 MB or smaller.');
+    if (file.size === 0 || file.size > MAX_FILE_BYTES) {
+      inputEl.value = '';
+      setPhotoError('Profile photograph must be between 1 KB and 5 MB.');
+      return;
+    }
+
+    const validSignature = await verifyImageBinarySignature(file).catch(
+      () => false
+    );
+    if (!validSignature) {
+      inputEl.value = '';
+      setPhotoError(
+        'Invalid image file signature. Only genuine JPG, PNG, or WebP photographs are accepted.'
+      );
       return;
     }
 
@@ -122,7 +242,7 @@ export function RegisterPage() {
       const sigRes = await apiClient.post<{
         ok: boolean;
         upload: CloudinaryUploadParams;
-      }>('/creators/upload-signature', { accessCode: accessCode.trim() });
+      }>('/creators/upload-signature', {});
 
       const { cloudName, apiKey, timestamp, folder, allowedFormats, signature } =
         sigRes.data.upload;
@@ -152,7 +272,7 @@ export function RegisterPage() {
       setPhotoError(
         getApiErrorMessage(
           err,
-          'Image upload failed. Please ensure Cloudinary is configured and try again.'
+          'Image upload failed. Please try another JPG, PNG, or WebP photo.'
         )
       );
     } finally {
@@ -203,6 +323,10 @@ export function RegisterPage() {
       setSubmitError('Please enter a valid phone number with at least 10 digits.');
       return;
     }
+    if (clientEnv.turnstileSiteKey && !turnstileToken) {
+      setSubmitError('Please complete the security check before submitting.');
+      return;
+    }
 
     setSubmitting(true);
     setSubmitError(null);
@@ -220,12 +344,14 @@ export function RegisterPage() {
         fullName: fullName.trim(),
         awardCategory,
         profilePhotoUrl: uploadedPhotoUrl,
-        ...(uploadedPhotoPublicId ? { profilePhotoPublicId: uploadedPhotoPublicId } : {}),
+        ...(uploadedPhotoPublicId
+          ? { profilePhotoPublicId: uploadedPhotoPublicId }
+          : {}),
         instagramUrl: instagramUrl.trim(),
         email: email.trim(),
         phone: phone.trim(),
         ...(bio.trim() ? { bio: bio.trim() } : {}),
-        accessCode: accessCode.trim(),
+        ...(turnstileToken ? { turnstileToken } : {}),
       });
 
       setSubmittedRecord({
@@ -236,13 +362,19 @@ export function RegisterPage() {
       });
     } catch (err) {
       setSubmitError(getApiErrorMessage(err, 'Unable to complete registration.'));
+      if (window.turnstile && turnstileWidgetIdRef.current) {
+        window.turnstile.reset(turnstileWidgetIdRef.current);
+        setTurnstileToken(null);
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
+  const turnstileRequired = Boolean(clientEnv.turnstileSiteKey);
+
   return (
-    <div className="min-h-screen bg-[#FAF6EE] px-4 py-10 text-[#1F1A17] sm:py-14">
+    <div className="min-h-screen bg-[#FAF6EE] px-3 py-8 text-[#1F1A17] sm:px-4 sm:py-14">
       <div className="mx-auto w-full max-w-xl">
         <header className="mb-8 text-center">
           <div className="inline-flex items-center gap-2.5">
@@ -257,12 +389,12 @@ export function RegisterPage() {
             </span>
           </div>
           <p className="mt-2 text-xs font-semibold uppercase tracking-[0.18em] text-[#B4431F]">
-            Participant Registration Portal
+            Official Participant Registration
           </p>
         </header>
 
         {submittedRecord ? (
-          <section className="rounded-2xl border border-emerald-300 bg-white p-6 shadow-xs sm:p-8">
+          <section className="rounded-2xl border border-emerald-300 bg-white p-5 shadow-xs sm:p-8">
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-800">
               Submission Received · Pending Approval
             </p>
@@ -273,6 +405,23 @@ export function RegisterPage() {
               {submittedRecord.message}
             </p>
             <div className="mt-6 rounded-xl border border-[#E5D8C0] bg-[#FAF6EE] p-4 text-xs text-[#5A4F46]">
+              {uploadedPhotoUrl ? (
+                <div className="mb-3 flex items-center gap-3">
+                  <img
+                    src={uploadedPhotoUrl}
+                    alt={submittedRecord.fullName}
+                    className="h-14 w-14 rounded-full border border-[#E5D8C0] object-cover"
+                  />
+                  <div>
+                    <p className="font-semibold text-[#1F1A17]">
+                      {submittedRecord.fullName}
+                    </p>
+                    <p className="text-[#5A4F46]">
+                      {submittedRecord.awardCategory}
+                    </p>
+                  </div>
+                </div>
+              ) : null}
               <p>
                 Registration ID:{' '}
                 <span className="font-mono font-semibold text-[#1F1A17]">
@@ -286,73 +435,31 @@ export function RegisterPage() {
                 </span>
               </p>
               <p className="mt-1">
-                Your single-use registration code has now been redeemed. Once an
-                administrator approves your entry, your unique voting link will be issued.
+                Status:{' '}
+                <span className="font-semibold text-[#8E3012]">
+                  Pending Administrator Approval
+                </span>
+              </p>
+              <p className="mt-2">
+                Once an administrator reviews and approves your entry, your unique
+                voting link will be generated and shared with you.
               </p>
             </div>
           </section>
-        ) : !verifiedEntry ? (
-          <section className="rounded-2xl border border-[#E5D8C0] bg-white p-6 shadow-xs sm:p-8">
-            <h1 className="font-display text-3xl font-bold text-[#1F1A17]">
-              Enter Registration Access Code
-            </h1>
-            <p className="mt-2 text-sm text-[#4A4039]">
-              Enter the single-use access code issued by your event mediator to unlock the
-              participant registration form.
-            </p>
-
-            {codeError ? (
-              <div
-                role="alert"
-                className="mt-4 rounded-lg border border-[#B4431F]/40 bg-red-50 px-4 py-3 text-sm text-[#8E3012]"
-              >
-                {codeError}
-              </div>
-            ) : null}
-
-            <form onSubmit={(e) => void handleValidateCode(e)} className="mt-6 space-y-4">
-              <div>
-                <label
-                  htmlFor="access-code-input"
-                  className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
-                >
-                  Registration Code *
-                </label>
-                <input
-                  id="access-code-input"
-                  type="text"
-                  required
-                  disabled={validatingCode}
-                  value={accessCode}
-                  onChange={(e) => setAccessCode(e.target.value)}
-                  placeholder="AYM-XXXX-XXXX-XXXX-XXXX"
-                  className="mt-1.5 w-full rounded-lg border border-[#E5D8C0] bg-[#FAF6EE]/50 px-3.5 py-2.5 font-mono text-sm uppercase tracking-wider focus:border-[#B4431F] focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={validatingCode}
-                className="w-full rounded-lg bg-[#1F1A17] px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#FAF6EE] hover:bg-[#3A312C] disabled:opacity-55"
-              >
-                {validatingCode ? 'Verifying Code...' : 'Verify Access Code'}
-              </button>
-            </form>
-          </section>
         ) : (
-          <section className="rounded-2xl border border-[#E5D8C0] bg-white p-6 shadow-xs sm:p-8">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5D8C0] pb-4">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wider text-emerald-800">
-                  Access Code Verified
-                </p>
-                <h1 className="mt-1 font-display text-3xl font-bold text-[#1F1A17]">
-                  Participant Details
-                </h1>
-              </div>
-              <span className="rounded-full border border-[#E5D8C0] bg-[#FAF6EE] px-3 py-1 text-xs font-medium text-[#4A4039]">
-                {verifiedEntry.label}
-              </span>
+          <section className="rounded-2xl border border-[#E5D8C0] bg-white p-5 shadow-xs sm:p-8">
+            <div className="border-b border-[#E5D8C0] pb-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#B4431F]">
+                Participant Enrollment
+              </p>
+              <h1 className="mt-1 font-display text-3xl font-bold text-[#1F1A17]">
+                Submit Your Entry
+              </h1>
+              <p className="mt-1 text-xs text-[#5A4F46]">
+                Complete your details and select one award category. Registrations enter
+                administrator review before public voting opens (18 Dec 2026 – 6 Jan
+                2027, IST).
+              </p>
             </div>
 
             {submitError ? (
@@ -370,10 +477,14 @@ export function RegisterPage() {
               noValidate
             >
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]">
+                <label
+                  htmlFor="participant-full-name"
+                  className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                >
                   Full Name *
                 </label>
                 <input
+                  id="participant-full-name"
                   type="text"
                   required
                   disabled={submitting}
@@ -411,7 +522,10 @@ export function RegisterPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]">
+                <label
+                  htmlFor="profile-photo-input"
+                  className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                >
                   Profile Photograph * (JPG, PNG, WebP · max 5 MB)
                 </label>
                 <div className="mt-2 flex flex-col gap-4 sm:flex-row sm:items-center">
@@ -422,8 +536,9 @@ export function RegisterPage() {
                       className="h-20 w-20 shrink-0 rounded-full border border-[#E5D8C0] object-cover"
                     />
                   ) : null}
-                  <div className="flex-1">
+                  <div className="min-w-0 flex-1">
                     <input
+                      id="profile-photo-input"
                       type="file"
                       accept="image/jpeg,image/png,image/webp"
                       disabled={uploadingPhoto || submitting}
@@ -447,10 +562,14 @@ export function RegisterPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]">
+                <label
+                  htmlFor="instagram-url-input"
+                  className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                >
                   Instagram Profile URL *
                 </label>
                 <input
+                  id="instagram-url-input"
                   type="url"
                   required
                   disabled={submitting}
@@ -463,10 +582,14 @@ export function RegisterPage() {
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]">
+                  <label
+                    htmlFor="participant-email-input"
+                    className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                  >
                     Email Address *
                   </label>
                   <input
+                    id="participant-email-input"
                     type="email"
                     required
                     disabled={submitting}
@@ -477,10 +600,14 @@ export function RegisterPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]">
+                  <label
+                    htmlFor="participant-phone-input"
+                    className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                  >
                     Phone Number *
                   </label>
                   <input
+                    id="participant-phone-input"
                     type="tel"
                     required
                     disabled={submitting}
@@ -493,10 +620,14 @@ export function RegisterPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]">
+                <label
+                  htmlFor="participant-bio-input"
+                  className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                >
                   Short Bio / Introduction (Optional)
                 </label>
                 <textarea
+                  id="participant-bio-input"
                   rows={3}
                   maxLength={500}
                   disabled={submitting}
@@ -507,9 +638,24 @@ export function RegisterPage() {
                 />
               </div>
 
+              {turnstileRequired ? (
+                <div className="flex flex-col items-center gap-2 overflow-hidden">
+                  <div ref={turnstileBoxRef} className="max-w-full" />
+                  {turnstileError ? (
+                    <p className="text-xs text-[#8E3012]">{turnstileError}</p>
+                  ) : null}
+                </div>
+              ) : null}
+
               <button
                 type="submit"
-                disabled={submitting || uploadingPhoto || !uploadedPhotoUrl || !awardCategory}
+                disabled={
+                  submitting ||
+                  uploadingPhoto ||
+                  !uploadedPhotoUrl ||
+                  !awardCategory ||
+                  (turnstileRequired && !turnstileToken)
+                }
                 className="w-full rounded-lg bg-[#B4431F] px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#FAF6EE] hover:bg-[#8E3012] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {submitting ? 'Submitting Registration...' : 'Submit Registration'}

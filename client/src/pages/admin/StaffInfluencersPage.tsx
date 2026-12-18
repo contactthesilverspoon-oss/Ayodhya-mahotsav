@@ -48,6 +48,7 @@ interface InfluencerItem {
   isActive: boolean;
   publicLinkActive: boolean;
   voteCount: number;
+  registrationSource?: 'direct' | 'code';
   assignedMediator: AssignedMediator | null;
   codeLast4: string | null;
   createdAt: string;
@@ -382,10 +383,10 @@ export function StaffInfluencersPage() {
             <table className="w-full text-left text-sm">
               <thead className="border-b border-[#E5D8C0] bg-[#F3ECDE] text-xs uppercase tracking-wider text-[#5A4F46]">
                 <tr>
-                  <th className="px-4 py-3">Creator</th>
+                  <th className="px-4 py-3">Participant</th>
                   <th className="px-4 py-3">Award Category</th>
                   <th className="px-4 py-3">Contact &amp; Instagram</th>
-                  <th className="px-4 py-3">Assigned Mediator</th>
+                  <th className="px-4 py-3">Enrollment</th>
                   <th className="px-4 py-3">Registered (IST)</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3 text-right">Actions</th>
@@ -435,18 +436,14 @@ export function StaffInfluencersPage() {
                       </a>
                     </td>
                     <td className="px-4 py-3.5 text-xs">
-                      {item.assignedMediator ? (
-                        <>
-                          <p className="font-medium text-[#1F1A17]">
-                            {item.assignedMediator.name}
-                          </p>
-                          <p className="uppercase text-[#75685D]">
-                            {item.assignedMediator.role}
-                          </p>
-                        </>
-                      ) : (
-                        <span className="text-[#75685D]">—</span>
-                      )}
+                      <p className="font-medium text-[#1F1A17]">
+                        {item.registrationSource === 'code' || item.codeLast4
+                          ? 'Legacy Code'
+                          : 'Direct Portal'}
+                      </p>
+                      <p className="text-[#75685D]">
+                        {item.voteCount.toLocaleString('en-IN')} votes
+                      </p>
                     </td>
                     <td className="px-4 py-3.5 text-xs text-[#5A4F46]">
                       {formatIstDateTime(item.createdAt)}
@@ -566,8 +563,11 @@ export function StaffInfluencersPage() {
                       <p className="text-[#4A4039]">{detail.bio}</p>
                     ) : null}
                     <p className="text-[#75685D]">
-                      Code: ••••-{detail.codeLast4 ?? '—'} · Mediator:{' '}
-                      {detail.assignedMediator?.name ?? '—'} · Votes Recorded:{' '}
+                      Enrollment:{' '}
+                      {detail.registrationSource === 'code' || detail.codeLast4
+                        ? `Legacy Code ••••-${detail.codeLast4 ?? '—'}`
+                        : 'Direct /register Submission'}{' '}
+                      · Votes Recorded:{' '}
                       <span className="font-semibold text-[#1F1A17]">
                         {detail.voteCount}
                       </span>

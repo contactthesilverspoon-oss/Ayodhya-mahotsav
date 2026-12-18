@@ -8,23 +8,21 @@ Production-oriented voting, participant registration, and administration platfor
 
 This repository intentionally omits any marketing website, public participant directory, comments, likes, feeds, or social networking features. Instead, `client/` and `server/` implement three strict functional modules:
 
-1. **Module 1 — Private Admin & Mediator Dashboard (`/admin/login`, `/admin/*`, `/mediator/*`)**
-   - Cookie-based staff authentication (`POST /api/auth/staff/login`) with CSRF double-submit protection and repeated-failure lockout.
-   - Real MongoDB-backed overview (`/admin/overview`) including participant, mediator, vote, today's IST vote, `VoterIdentity`, duplicate-attempt, and Turnstile-block metrics.
-   - Mediator lifecycle management (`/admin/mediators`): create, edit (`PATCH /api/admin/mediators/:id`, with session `tokenVersion` revocation on password reset), activate/deactivate, search, and code/activity tracking.
-   - Single-use registration access code management (`/admin/codes`, `/mediator/codes`): cryptographically random codes stored strictly as keyed HMAC hashes, configurable expiry, and revocation.
-   - Participant moderation (`/admin/influencers`, `/mediator/influencers` read-only): view submissions, approve, reject with reason, edit details, toggle active/public link status, copy `/vote/:slug` voting URLs, download CSV, and soft-delete/archive.
+1. **Module 1 — Private Admin Dashboard (`/admin/login`, `/admin/*`)**
+   - Cookie-based administrator authentication (`POST /api/auth/staff/login`) with CSRF double-submit protection and repeated-failure lockout.
+   - Real MongoDB-backed overview (`/admin/overview`) including participant, vote, today's IST vote, `VoterIdentity`, duplicate-attempt, and Turnstile-block metrics.
+   - Participant moderation (`/admin/influencers`): view direct submissions, review photographs, adjust categories, approve, reject with reason, edit details, toggle active/public link status, copy `/vote/:slug` voting URLs, download CSV, and soft-delete/archive.
    - Voter & vote monitoring (`/admin/voters`): paginated vote history, search/filtering by voter/participant/date, participant vote totals, duplicate attempt counts, masked permanent `VoterIdentity` ledger (`GET /api/admin/voter-identities`), and audited single-vote soft-deletion.
    - Streaming Exports, Batch Archival & Audited Deletion Controls (`/admin/exports`):
-     - Streaming CSV & multi-sheet Excel (`.xlsx`, ExcelJS) downloads across `participants`, `voters`, `votes`, `mediators`, `codes`, `audit_logs`, `device_risks`, and `complete_report`, with CSV formula-injection escaping (`= + - @ \t \r`).
+     - Streaming CSV & multi-sheet Excel (`.xlsx`, ExcelJS) downloads across `participants`, `voters`, `votes`, `audit_logs`, `device_risks`, and `complete_report`, with CSV formula-injection escaping (`= + - @ \t \r`).
      - Batch vote archival (`ExportBatch`) up to 300,000 records per batch with SHA-256 disk checksum verification.
      - Two-step deletion preview/execute (`soft` default + `permanent` confirmation string `"PERMANENTLY_DELETE"`), requiring a verified backup batch before permanent vote purge while permanently blocking deletion of `VoterIdentity` (`403 LEDGER_PROTECTED`).
    - Event schedule (`Asia/Kolkata`, server-enforced), pause/resume controls (`/admin/event`), audit logs (`/admin/audit-logs`), and probabilistic device-risk telemetry (`/admin/device-risk`).
 
-2. **Module 2 — Participant Registration Portal (`/register`)**
-   - Unauthenticated visitors enter a single-use mediator-issued access code (`POST /api/creators/validate-code`) before the registration form unlocks.
-   - Profile photographs upload via server-signed Cloudinary upload parameters (`POST /api/creators/upload-signature`); `CLOUDINARY_API_SECRET` remains strictly on the backend.
-   - Atomic submission (`POST /api/creators/register`) validates all fields with Zod, checks duplicate active email (`409 DUPLICATE_REGISTRATION`) prior to burning the access code, stores registration as `pending`, and keeps the participant unreachable until administrator approval.
+2. **Module 2 — Direct Participant Registration Portal (`/register`)**
+   - Unauthenticated visitors open `/register` directly to submit their entry with mandatory award category (`Best Influencer Award`, `Best Vlogger Award`, `Best Content Creator Award`).
+   - Profile photographs (JPG, PNG, WebP · max 5 MB) undergo client magic-byte signature validation and upload via server-signed Cloudinary parameters (`POST /api/creators/upload-signature`); `CLOUDINARY_API_SECRET` remains strictly on the backend.
+   - Atomic submission (`POST /api/creators/register`) validates all fields with Zod, enforces Cloudflare Turnstile (when configured on Render), checks duplicate active/pending email or phone (`409 DUPLICATE_REGISTRATION`), stores registration as `pending`, and keeps the participant unreachable until administrator approval.
 
 3. **Module 3 — Participant-Specific Voter Voting Page (`/vote/:slug`)**
    - Root `/` redirects to `/admin/login`.
@@ -124,11 +122,10 @@ npm run dev            # Development server on http://localhost:5173
 ## Admin Operating Guide & Disaster Recovery
 
 1. **Admin Login (`/admin/login`):** Sign in with the seeded administrator account (`am_staff_session` HTTP-only cookie + CSRF). Repeated wrong logins lock the account cleanly (`423 ACCOUNT_LOCKED`, audit-logged).
-2. **Mediator Access Codes (`/admin/codes` or `/mediator/codes`):** Issue single-use codes (`AYM-XXXX-...`), copy once upon creation, monitor redemption/expiry, and revoke unused codes anytime. Mediators cannot approve participants, edit awards, view exports, or pause voting.
-3. **Participant Review, Approval & Category Correction (`/admin/influencers`):** Inspect registration photos (`Cloudinary`), Instagram URLs, contact info, and chosen award category (`Best Influencer Award`, `Best Vlogger Award`, `Best Content Creator Award`). Admins may adjust categories before approving or post-approval (every edit writes `INFLUENCER_CATEGORY_CHANGED` with old/new values and admin identity), toggle voting links (`/vote/:slug`), or soft-archive entries.
-4. **Awards & Winners Leaderboard (`/admin/awards`):** Computes live standings directly from active `Vote` documents grouped by `Influencer.awardCategory` in MongoDB, highlights the active approved leader (`Winner` once closed on 6 Jan 2027 23:59:59 IST), and keeps `Unassigned` legacy entries isolated for manual review.
-5. **Exports & Data Controls (`/admin/exports`):** Download streaming CSV or multi-sheet `.xlsx` reports (`complete_report`, `leaderboard`, `votes`, `voters`, etc.) with formula-injection protection. `VoterIdentity` enforcement records are permanently locked against deletion (`403 LEDGER_PROTECTED`).
-6. **Event Pause / Resume (`/admin/event`):** Pause immediately returns `403 EVENT_PAUSED` across all vote submissions while preserving read-only leaderboards; public `/vote/:slug` responses automatically stop accepting votes at `2027-01-06T23:59:59+05:30`.
-7. **Emergency Incident Response & MongoDB Recovery:**
+2. **Direct Participant Registrations (`/register`) & Approval (`/admin/influencers`):** Participants enroll directly at `/register` with name, JPG/PNG/WebP photograph (`Cloudinary`), Instagram URL, email, phone, and chosen award category (`Best Influencer Award`, `Best Vlogger Award`, `Best Content Creator Award`). Pending entries stay hidden from public voting until an administrator inspects and approves or rejects them (every edit writes `INFLUENCER_CATEGORY_CHANGED`, `INFLUENCER_APPROVED`, or `INFLUENCER_REJECTED` to `AuditLog`).
+3. **Awards & Winners Leaderboard (`/admin/awards`):** Computes live standings directly from active `Vote` documents grouped by `Influencer.awardCategory` in MongoDB, highlights the active approved leader (`Winner` once closed on 6 Jan 2027 23:59:59 IST), and keeps `Unassigned` legacy entries isolated for manual review.
+4. **Exports & Data Controls (`/admin/exports`):** Download streaming CSV or multi-sheet `.xlsx` reports (`complete_report`, `leaderboard`, `votes`, `voters`, etc.) with formula-injection protection. `VoterIdentity` enforcement records are permanently locked against deletion (`403 LEDGER_PROTECTED`).
+5. **Event Pause / Resume (`/admin/event`):** Pause immediately returns `403 EVENT_PAUSED` across all vote submissions while preserving read-only leaderboards; public `/vote/:slug` responses automatically stop accepting votes at `2027-01-06T23:59:59+05:30`.
+6. **Emergency Incident Response & MongoDB Recovery:**
    - Pause voting immediately via `/admin/event` if active abuse is investigated, then inspect `/admin/audit-logs`, `/admin/device-risk`, and `/admin/voters`.
    - Scheduled/manual backups via `mongodump` preserve BSON documents plus `.metadata.json` unique indexes (`googleSubHash_1`, `voterIdentityId_1`, `voteId_1`, `codeHash_1`, `slug_1`). Verify `.bson` integrity using `bsondump`, restore to an isolated staging database first with `mongorestore --uri <staging-uri> --drop --nsInclude="ayodhya_mahotsav.*" <backup-dir>`, and confirm document counts + unique indexes before promoting to production.

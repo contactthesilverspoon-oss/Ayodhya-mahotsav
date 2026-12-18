@@ -6,6 +6,7 @@ import {
 } from '../constants/awards.js';
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+export type RegistrationSource = 'direct' | 'code';
 
 export interface IInfluencer extends Document {
   fullName: string;
@@ -17,7 +18,8 @@ export interface IInfluencer extends Document {
   email: string;
   phone: string;
   bio: string | null;
-  registrationCodeId: Types.ObjectId;
+  registrationCodeId?: Types.ObjectId | null;
+  registrationSource: RegistrationSource;
   approvalStatus: ApprovalStatus;
   rejectionReason: string | null;
   reviewedById: Types.ObjectId | null;
@@ -95,8 +97,13 @@ const influencerSchema = new Schema<IInfluencer>(
     registrationCodeId: {
       type: Schema.Types.ObjectId,
       ref: 'RegistrationAccessCode',
+      default: null,
+    },
+    registrationSource: {
+      type: String,
+      enum: ['direct', 'code'],
+      default: 'direct',
       required: true,
-      unique: true,
     },
     approvalStatus: {
       type: String,
@@ -161,6 +168,13 @@ const influencerSchema = new Schema<IInfluencer>(
   }
 );
 
+influencerSchema.index(
+  { registrationCodeId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { registrationCodeId: { $type: 'objectId' } },
+  }
+);
 influencerSchema.index({ approvalStatus: 1, isActive: 1, publicLinkActive: 1 });
 influencerSchema.index({ awardCategory: 1, approvalStatus: 1, isActive: 1, deletedAt: 1 });
 influencerSchema.index({ awardCategory: 1, deletedAt: 1, voteCount: -1 });

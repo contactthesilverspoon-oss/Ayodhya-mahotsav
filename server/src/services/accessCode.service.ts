@@ -19,6 +19,7 @@ import {
 } from '../utils/sanitize.js';
 import { recordAuditLog } from './audit.service.js';
 import { assertValidProfilePhotoUrl } from './cloudinary.service.js';
+import type { TurnstileVerifier } from './turnstile.service.js';
 
 export async function createAccessCode(params: {
   env: AppEnv;
@@ -170,6 +171,130 @@ export async function verifyCodeAvailability(env: AppEnv, plainCode: string) {
   };
 }
 
+export interface DirectParticipantInput {
+  fullName: string;
+  awardCategory: AwardCategory;
+  profilePhotoUrl: string;
+  profilePhotoPublicId?: string | undefined;
+  instagramUrl: string;
+  email: string;
+  phone: string;
+  bio?: string | undefined;
+  turnstileToken?: string | undefined;
+}
+
+export async function registerDirectInfluencer(params: {
+  env: AppEnv;
+  input: DirectParticipantInput;
+  remoteIp: string;
+  ipHash: string | null;
+  turnstileVerifier: TurnstileVerifier;
+}) {
+  const { env, input, remoteIp, ipHash, turnstileVerifier } = params;
+
+  if (env.turnstileConfigured) {
+    const token = input.turnstileToken?.trim() ?? '';
+    const turnstileOk =
+      token.length >= 5 && (await turnstileVerifier.verify(token, remoteIp));
+    if (!turnstileOk) {
+      await recordAuditLog({
+        actorRole: 'creator',
+        action: 'REGISTER_TURNSTILE_FAILED',
+        outcome: 'blocked',
+        ipHash,
+      });
+      throw new AppError(
+        'Human verification failed. Please complete the security check and retry.',
+        403,
+        'TURNSTILE_VERIFICATION_FAILED'
+      );
+    }
+  }
+
+  assertValidProfilePhotoUrl(input.profilePhotoUrl, env);
+
+  const normalizedEmail = normalizeEmail(input.email);
+  const normalizedPhone = normalizePhone(input.phone);
+
+  let normalizedInstagram: string;
+  try {
+    normalizedInstagram = normalizeInstagramUrl(input.instagramUrl);
+  } catch (err) {
+    throw new AppError(
+      err instanceof Error ? err.message : 'Invalid Instagram URL.',
+      400,
+      'INVALID_INSTAGRAM_URL'
+    );
+  }
+
+  const influencerId = new mongoose.Types.ObjectId();
+
+  const createdInfluencer = await runInTransaction(async (session) => {
+    const duplicateRegistration = await Influencer.findOne({
+      $or: [{ email: normalizedEmail }, { phone: normalizedPhone }],
+      approvalStatus: mongoose.trusted({ $in: ['pending', 'approved'] }),
+      deletedAt: null,
+    })
+      .session(session)
+      .select('_id email phone')
+      .lean();
+
+    if (duplicateRegistration) {
+      throw new AppError(
+        'A participant registration with this email address or phone number already exists and is pending review or approved.',
+        409,
+        'DUPLICATE_REGISTRATION'
+      );
+    }
+
+    const uniqueSuffix = crypto.randomBytes(3).toString('hex');
+    const slug = `${slugifyName(input.fullName)}-${uniqueSuffix}`;
+
+    const [influencer] = await Influencer.create(
+      [
+        {
+          _id: influencerId,
+          fullName: input.fullName.trim(),
+          slug,
+          awardCategory: input.awardCategory,
+          profilePhotoUrl: input.profilePhotoUrl.trim(),
+          profilePhotoPublicId: input.profilePhotoPublicId?.trim() ?? null,
+          instagramUrl: normalizedInstagram,
+          email: normalizedEmail,
+          phone: normalizedPhone,
+          bio: input.bio?.trim() ?? null,
+          registrationCodeId: null,
+          registrationSource: 'direct',
+          approvalStatus: 'pending',
+          isActive: true,
+          publicLinkActive: false,
+          voteCount: 0,
+        },
+      ],
+      { session }
+    );
+
+    return influencer!;
+  });
+
+  await recordAuditLog({
+    actorId: createdInfluencer._id.toString(),
+    actorRole: 'creator',
+    action: 'PARTICIPANT_REGISTERED',
+    targetType: 'Influencer',
+    targetId: createdInfluencer._id.toString(),
+    outcome: 'success',
+    metadata: {
+      awardCategory: createdInfluencer.awardCategory,
+      approvalStatus: 'pending',
+      registrationSource: 'direct',
+    },
+    ipHash,
+  });
+
+  return createdInfluencer;
+}
+
 export interface CreatorRegistrationInput {
   fullName: string;
   awardCategory: AwardCategory;
@@ -296,6 +421,7 @@ export async function redeemCodeAndRegisterInfluencer(params: {
             phone: normalizedPhone,
             bio: input.bio?.trim() ?? null,
             registrationCodeId: redeemedCode._id,
+            registrationSource: 'code',
             approvalStatus: 'pending',
             isActive: true,
             publicLinkActive: false,

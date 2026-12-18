@@ -236,7 +236,9 @@ export function createStaffRouter(env: AppEnv): Router {
         Influencer.countDocuments(filter),
       ]);
 
-      const codeIds = items.map((item) => item.registrationCodeId);
+      const codeIds = items
+        .map((item) => item.registrationCodeId)
+        .filter((id): id is mongoose.Types.ObjectId => Boolean(id));
       const codes =
         codeIds.length > 0
           ? await RegistrationAccessCode.find({
@@ -254,7 +256,9 @@ export function createStaffRouter(env: AppEnv): Router {
       res.json({
         ok: true,
         items: items.map((item) => {
-          const code = codeMap.get(item.registrationCodeId.toString());
+          const code = item.registrationCodeId
+            ? codeMap.get(item.registrationCodeId.toString())
+            : undefined;
           const mediator = code ? actorMap.get(code.issuedById.toString()) : undefined;
           return {
             id: item._id.toString(),
@@ -266,6 +270,8 @@ export function createStaffRouter(env: AppEnv): Router {
             email: item.email,
             phone: item.phone,
             bio: item.bio,
+            registrationSource:
+              item.registrationSource ?? (item.registrationCodeId ? 'code' : 'direct'),
             approvalStatus: item.approvalStatus,
             rejectionReason: item.rejectionReason,
             reviewedAt: item.reviewedAt ? item.reviewedAt.toISOString() : null,
@@ -309,9 +315,11 @@ export function createStaffRouter(env: AppEnv): Router {
         throw new AppError('Influencer not found.', 404, 'INFLUENCER_NOT_FOUND');
       }
 
-      const code = await RegistrationAccessCode.findById(item.registrationCodeId)
-        .select('issuedById issuedByRole label codeLast4 redeemedAt')
-        .lean();
+      const code = item.registrationCodeId
+        ? await RegistrationAccessCode.findById(item.registrationCodeId)
+            .select('issuedById issuedByRole label codeLast4 redeemedAt')
+            .lean()
+        : null;
 
       const actorIds = [
         ...(code ? [code.issuedById.toString()] : []),
@@ -335,6 +343,8 @@ export function createStaffRouter(env: AppEnv): Router {
           email: item.email,
           phone: item.phone,
           bio: item.bio,
+          registrationSource:
+            item.registrationSource ?? (item.registrationCodeId ? 'code' : 'direct'),
           approvalStatus: item.approvalStatus,
           rejectionReason: item.rejectionReason,
           reviewedAt: item.reviewedAt ? item.reviewedAt.toISOString() : null,

@@ -132,7 +132,6 @@ export function AdminOverviewPage() {
               { label: 'Verified Voter Identities', value: data.metrics.totalVoterIdentities },
               { label: 'Duplicate Attempts Blocked', value: data.metrics.duplicateVoteAttempts },
               { label: 'Turnstile Blocks', value: data.metrics.blockedTurnstileAttempts },
-              { label: 'Active Mediators', value: data.metrics.activeMediators },
               { label: 'Flagged Risk Events', value: data.metrics.flaggedDeviceRisks },
             ].map((stat) => (
               <div
@@ -160,22 +159,16 @@ export function AdminOverviewPage() {
               </p>
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 <Link
-                  to="/admin/codes"
-                  className="rounded-lg border border-[#E5D8C0] bg-white px-4 py-3 text-sm font-semibold text-[#1F1A17] hover:border-[#B4431F]"
-                >
-                  Generate Registration Code &rarr;
-                </Link>
-                <Link
                   to="/admin/influencers?status=pending"
                   className="rounded-lg border border-[#E5D8C0] bg-white px-4 py-3 text-sm font-semibold text-[#1F1A17] hover:border-[#B4431F]"
                 >
-                  Review Pending Creators ({data.metrics.pendingRegistrations}) &rarr;
+                  Review Pending Participants ({data.metrics.pendingRegistrations}) &rarr;
                 </Link>
                 <Link
-                  to="/admin/mediators"
+                  to="/admin/influencers?status=approved"
                   className="rounded-lg border border-[#E5D8C0] bg-white px-4 py-3 text-sm font-semibold text-[#1F1A17] hover:border-[#B4431F]"
                 >
-                  Manage Mediators &rarr;
+                  Approved Voting Links ({data.metrics.approvedInfluencers}) &rarr;
                 </Link>
                 <Link
                   to="/admin/voters"
@@ -255,7 +248,7 @@ export function AdminOverviewPage() {
                 <div className="mt-4">
                   <EmptyState
                     title="No registrations yet"
-                    description="Creator registrations redeemed through mediator access codes will appear here."
+                    description="Direct participant registrations submitted from /register will appear here."
                   />
                 </div>
               ) : (

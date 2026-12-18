@@ -66,6 +66,9 @@ export function assertValidProfilePhotoUrl(url: string, env: AppEnv): void {
   const lowerPath = parsed.pathname.toLowerCase();
   if (
     lowerPath.includes('..') ||
+    lowerPath.includes('/raw/upload/') ||
+    lowerPath.includes('/video/upload/') ||
+    lowerPath.includes('f_svg') ||
     /\.(svg|svgz|html|htm|js|mjs|pdf|php)(\?|$)/i.test(lowerPath)
   ) {
     throw new AppError(

@@ -13,6 +13,7 @@
     "verify:atlas": "tsx src/scripts/verifyAtlas.ts",
     "verify:r2": "tsx src/scripts/verifyR2.ts",
     "migrate:categories": "tsx src/scripts/migrateAwardCategories.ts",
+    "migrate:direct-registration": "tsx src/scripts/syncInfluencerIndexes.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
   },

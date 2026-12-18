@@ -11,8 +11,6 @@ interface NavItem {
 
 const ADMIN_NAV_ITEMS: NavItem[] = [
   { to: '/admin/overview', label: 'Overview', adminOnly: true },
-  { to: '/admin/mediators', label: 'Mediators', adminOnly: true },
-  { to: '/admin/codes', label: 'Access Codes' },
   { to: '/admin/influencers', label: 'Participants' },
   { to: '/admin/awards', label: 'Awards & Winners', adminOnly: true },
   { to: '/admin/voters', label: 'Voters & Votes', adminOnly: true },
@@ -22,19 +20,13 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { to: '/admin/device-risk', label: 'Device Risk', adminOnly: true },
 ];
 
-const MEDIATOR_NAV_ITEMS: NavItem[] = [
-  { to: '/mediator/codes', label: 'Access Codes' },
-  { to: '/mediator/influencers', label: 'Participants' },
-];
-
 export function AdminLayout() {
   const { user, logout } = useStaffAuth();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
-  const navItems =
-    user?.role === 'admin' ? ADMIN_NAV_ITEMS : MEDIATOR_NAV_ITEMS;
+  const navItems = ADMIN_NAV_ITEMS;
 
   const handleLogout = async () => {
     setLoggingOut(true);
@@ -62,7 +54,7 @@ export function AdminLayout() {
               {clientEnv.eventName}
             </p>
             <p className="text-[10px] uppercase tracking-[0.16em] text-[#75685D]">
-              {user?.role === 'admin' ? 'Admin Console' : 'Mediator Workspace'}
+              Admin Console
             </p>
           </div>
         </div>
@@ -103,7 +95,7 @@ export function AdminLayout() {
                 {clientEnv.eventName}
               </p>
               <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#B4431F]">
-                {user?.role === 'admin' ? 'Admin Console' : 'Mediator Portal'}
+                Admin Console
               </p>
             </div>
           </div>

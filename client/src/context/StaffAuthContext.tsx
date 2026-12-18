@@ -179,12 +179,6 @@ export function RequireStaffAuth({
             administrators can access this console section.
           </p>
           <div className="mt-5 flex gap-3">
-            <Link
-              to="/mediator/codes"
-              className="rounded-md bg-[#1F1A17] px-4 py-2 text-xs font-semibold uppercase tracking-wider text-[#FAF6EE]"
-            >
-              Open Mediator Workspace
-            </Link>
             <button
               type="button"
               onClick={() => void logout()}

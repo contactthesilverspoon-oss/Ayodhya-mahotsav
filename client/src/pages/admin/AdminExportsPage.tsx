@@ -81,7 +81,7 @@ export function AdminExportsPage() {
   const [batchActionMsg, setBatchActionMsg] = useState<string | null>(null);
 
   // Bulk delete controls
-  const [delResource, setDelResource] = useState<DeletableResource>('codes');
+  const [delResource, setDelResource] = useState<DeletableResource>('influencers');
   const [delMode, setDelMode] = useState<'soft' | 'permanent'>('soft');
   const [delBeforeDate, setDelBeforeDate] = useState('');
   const [delReason, setDelReason] = useState('');
@@ -273,8 +273,6 @@ export function AdminExportsPage() {
               <option value="leaderboard">Awards &amp; Winners Leaderboard</option>
               <option value="voters">Voter Identity Ledger (Protected Prefix)</option>
               <option value="votes">Vote Records</option>
-              <option value="mediators">Mediators</option>
-              <option value="codes">Registration Access Codes</option>
               <option value="audit_logs">Audit Logs</option>
               <option value="device_risks">Device Risk Records</option>
             </select>
@@ -503,9 +501,7 @@ export function AdminExportsPage() {
               }}
               className="mt-1 w-full rounded-lg border border-[#E5D8C0] bg-white px-3 py-2 text-sm"
             >
-              <option value="codes">Registration Access Codes</option>
               <option value="influencers">Participants</option>
-              <option value="mediators">Mediators</option>
               <option value="votes">Operational Votes</option>
               <option value="device_risks">Device Risk Records</option>
             </select>

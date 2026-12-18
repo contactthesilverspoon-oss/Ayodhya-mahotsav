@@ -80,8 +80,9 @@ export function AdminAuditLogsPage() {
           Audit Logs
         </h1>
         <p className="mt-1 text-sm text-[#5A4F46]">
-          Chronological audit trail of logins, access code events, creator moderation,
-          and event state changes. Secrets, tokens, and codes are automatically redacted.
+          Chronological audit trail of admin logins, participant registrations, moderation
+          decisions, voting integrity guards, and event state changes. Secrets and tokens are
+          automatically redacted.
         </p>
       </div>
 
@@ -112,8 +113,7 @@ export function AdminAuditLogsPage() {
         >
           <option value="all">All Roles</option>
           <option value="admin">Admin</option>
-          <option value="mediator">Mediator</option>
-          <option value="creator">Creator</option>
+          <option value="creator">Participant</option>
           <option value="voter">Voter</option>
           <option value="system">System</option>
         </select>

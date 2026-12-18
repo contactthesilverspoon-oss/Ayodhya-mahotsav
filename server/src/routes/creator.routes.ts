@@ -2,16 +2,27 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type { AppEnv } from '../config/env.js';
 import { AWARD_CATEGORIES } from '../constants/awards.js';
-import { createAuthRateLimiter } from '../middleware/security.js';
+import {
+  createAuthRateLimiter,
+  createRegistrationRateLimiter,
+} from '../middleware/security.js';
 import {
   redeemCodeAndRegisterInfluencer,
+  registerDirectInfluencer,
   verifyCodeAvailability,
 } from '../services/accessCode.service.js';
 import { createCloudinaryUploadSignature } from '../services/cloudinary.service.js';
+import type { TurnstileVerifier } from '../services/turnstile.service.js';
 
 const validateCodeSchema = z.object({
   accessCode: z.string().trim().min(8).max(64),
 });
+
+const uploadSignatureSchema = z
+  .object({
+    accessCode: z.string().trim().min(8).max(64).optional(),
+  })
+  .optional();
 
 const registerCreatorSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
@@ -39,12 +50,21 @@ const registerCreatorSchema = z.object({
       message: 'Phone number must include at least 10 digits.',
     }),
   bio: z.string().trim().max(500).optional(),
-  accessCode: z.string().trim().min(8).max(64),
+  turnstileToken: z.string().trim().min(5).max(4096).optional(),
+  accessCode: z
+    .string()
+    .trim()
+    .optional()
+    .transform((val) => (val && val.length > 0 ? val : undefined)),
 });
 
-export function createCreatorRouter(env: AppEnv): Router {
+export function createCreatorRouter(
+  env: AppEnv,
+  turnstileVerifier: TurnstileVerifier
+): Router {
   const router = Router();
   const codeLimiter = createAuthRateLimiter(env);
+  const registrationLimiter = createRegistrationRateLimiter(env);
 
   router.post('/validate-code', codeLimiter, async (req, res, next) => {
     try {
@@ -59,10 +79,12 @@ export function createCreatorRouter(env: AppEnv): Router {
     }
   });
 
-  router.post('/upload-signature', codeLimiter, async (req, res, next) => {
+  router.post('/upload-signature', registrationLimiter, async (req, res, next) => {
     try {
-      const parsed = validateCodeSchema.parse(req.body);
-      await verifyCodeAvailability(env, parsed.accessCode);
+      const parsed = uploadSignatureSchema.parse(req.body);
+      if (parsed?.accessCode) {
+        await verifyCodeAvailability(env, parsed.accessCode);
+      }
       const uploadParams = createCloudinaryUploadSignature(env);
       res.json({
         ok: true,
@@ -73,14 +95,35 @@ export function createCreatorRouter(env: AppEnv): Router {
     }
   });
 
-  router.post('/register', codeLimiter, async (req, res, next) => {
+  router.post('/register', registrationLimiter, async (req, res, next) => {
     try {
       const parsed = registerCreatorSchema.parse(req.body);
-      const influencer = await redeemCodeAndRegisterInfluencer({
-        env,
-        input: parsed,
-        ipHash: req.ipHash ?? null,
-      });
+      const influencer = parsed.accessCode
+        ? await redeemCodeAndRegisterInfluencer({
+            env,
+            input: {
+              ...parsed,
+              accessCode: parsed.accessCode,
+            },
+            ipHash: req.ipHash ?? null,
+          })
+        : await registerDirectInfluencer({
+            env,
+            input: {
+              fullName: parsed.fullName,
+              awardCategory: parsed.awardCategory,
+              profilePhotoUrl: parsed.profilePhotoUrl,
+              profilePhotoPublicId: parsed.profilePhotoPublicId,
+              instagramUrl: parsed.instagramUrl,
+              email: parsed.email,
+              phone: parsed.phone,
+              bio: parsed.bio,
+              turnstileToken: parsed.turnstileToken,
+            },
+            remoteIp: req.trustedClientIp || req.ip || 'unknown',
+            ipHash: req.ipHash ?? null,
+            turnstileVerifier,
+          });
 
       res.status(201).json({
         ok: true,
@@ -89,8 +132,9 @@ export function createCreatorRouter(env: AppEnv): Router {
           fullName: influencer.fullName,
           awardCategory: influencer.awardCategory,
           approvalStatus: influencer.approvalStatus,
+          registrationSource: influencer.registrationSource ?? 'direct',
           message:
-            'Registration submitted successfully. Your public voting link will be activated after administrator review.',
+            'Registration submitted successfully. Your unique voting link will be activated after administrator approval.',
         },
       });
     } catch (err) {
