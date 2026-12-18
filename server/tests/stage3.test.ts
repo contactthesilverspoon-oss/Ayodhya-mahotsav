@@ -225,9 +225,20 @@ describe('Stage 3 — Admin, Mediator & Creator Management Integration Tests', (
     expect((await medAgent.get('/api/admin/audit-logs')).status).toBe(403);
     expect((await medAgent.get('/api/admin/device-risks')).status).toBe(403);
 
-    // 5. Creator registers using code 1; another code is created for rejection test.
+    // 5. Creator registers using code 1 after code verification + login; another code is created for rejection test.
     const creatorAgent = request.agent(app);
     const creatorCsrf = await getCsrfToken(creatorAgent);
+    await creatorAgent
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({ accessCode: code1Plain })
+      .expect(200);
+    await creatorAgent
+      .post('/api/creators/auth/google')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({ idToken: 'stage3-creator-1' })
+      .expect(200);
+
     const reg1Res = await creatorAgent
       .post('/api/creators/register')
       .set('X-CSRF-Token', creatorCsrf)
@@ -248,6 +259,17 @@ describe('Stage 3 — Admin, Mediator & Creator Management Integration Tests', (
       .post('/api/staff/codes')
       .set('X-CSRF-Token', medCsrf)
       .send({ label: 'Creator Three Reject', expiresInHours: 48 });
+    await creatorAgent
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({ accessCode: code3Res.body.plainCode })
+      .expect(200);
+    await creatorAgent
+      .post('/api/creators/auth/google')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({ idToken: 'stage3-creator-2' })
+      .expect(200);
+
     const reg2Res = await creatorAgent
       .post('/api/creators/register')
       .set('X-CSRF-Token', creatorCsrf)

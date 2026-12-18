@@ -353,6 +353,17 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
     const regAgent = request.agent(app);
     const regCsrf = await getCsrf(regAgent);
 
+    await regAgent
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', regCsrf)
+      .send({ accessCode: plainCode })
+      .expect(200);
+    await regAgent
+      .post('/api/creators/auth/google')
+      .set('X-CSRF-Token', regCsrf)
+      .send({ idToken: 's6-creator-token' })
+      .expect(200);
+
     const sigRes = await regAgent
       .post('/api/creators/upload-signature')
       .set('X-CSRF-Token', regCsrf)

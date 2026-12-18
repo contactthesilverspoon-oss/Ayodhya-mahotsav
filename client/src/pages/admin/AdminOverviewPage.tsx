@@ -159,6 +159,12 @@ export function AdminOverviewPage() {
               </p>
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 <Link
+                  to="/admin/codes"
+                  className="rounded-lg border border-[#E5D8C0] bg-white px-4 py-3 text-sm font-semibold text-[#1F1A17] hover:border-[#B4431F]"
+                >
+                  Generate Access Code &rarr;
+                </Link>
+                <Link
                   to="/admin/influencers?status=pending"
                   className="rounded-lg border border-[#E5D8C0] bg-white px-4 py-3 text-sm font-semibold text-[#1F1A17] hover:border-[#B4431F]"
                 >
@@ -248,7 +254,7 @@ export function AdminOverviewPage() {
                 <div className="mt-4">
                   <EmptyState
                     title="No registrations yet"
-                    description="Direct participant registrations submitted from /register will appear here."
+                    description="Participant registrations completed through verified access codes at /register will appear here."
                   />
                 </div>
               ) : (

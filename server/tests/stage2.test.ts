@@ -62,6 +62,18 @@ const TEST_USERS: Record<string, VerifiedGoogleIdentity> = {
     name: 'Synthetic Risk Voter',
     emailVerified: true,
   },
+  'token:creator-alpha': {
+    sub: 'synthetic-creator-sub-alpha-001',
+    email: 'creator.alpha@example.test',
+    name: 'Creator Alpha',
+    emailVerified: true,
+  },
+  'token:creator-beta': {
+    sub: 'synthetic-creator-sub-beta-002',
+    email: 'creator.beta@example.test',
+    name: 'Creator Beta',
+    emailVerified: true,
+  },
 };
 
 const fakeGoogleVerifier: GoogleTokenVerifier = {
@@ -233,6 +245,17 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
 
     const creatorAgent = request.agent(app);
     const creatorCsrf = await getCsrfToken(creatorAgent);
+    await creatorAgent
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({ accessCode: plainCode })
+      .expect(200);
+    await creatorAgent
+      .post('/api/creators/auth/google')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({ idToken: 'token:creator-alpha' })
+      .expect(200);
+
     const regRes = await creatorAgent
       .post('/api/creators/register')
       .set('X-CSRF-Token', creatorCsrf)
@@ -282,19 +305,28 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
     expect(dbDoc!.codeHash).not.toBe(activeCode);
     expect(JSON.stringify(dbDoc)).not.toContain(activeCode);
 
-    // 2. Invalid access code is rejected.
+    // 2. Unverified registration cannot bypass /validate-code; invalid access code is rejected.
     const creatorAgent = request.agent(app);
     const creatorCsrf = await getCsrfToken(creatorAgent);
-    const invalidRes = await creatorAgent
+    const unverifiedRes = await creatorAgent
       .post('/api/creators/register')
       .set('X-CSRF-Token', creatorCsrf)
       .send({
-        fullName: 'Invalid Attempt',
+        fullName: 'Bypass Attempt',
         awardCategory: 'Best Influencer Award',
         profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/sample.jpg',
-        instagramUrl: 'https://instagram.com/invalid_attempt',
-        email: 'invalid@creator.test',
-        phone: '9876500001',
+        instagramUrl: 'https://instagram.com/bypass_attempt',
+        email: 'bypass@creator.test',
+        phone: '9876500000',
+        accessCode: activeCode,
+      });
+    expect(unverifiedRes.status).toBe(403);
+    expect(unverifiedRes.body.error.code).toBe('REGISTRATION_CODE_REQUIRED');
+
+    const invalidRes = await creatorAgent
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({
         accessCode: 'AYM-AAAA-BBBB-CCCC-DDDD',
       });
     expect(invalidRes.status).toBe(404);
@@ -311,15 +343,9 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
       { $set: { expiresAt: new Date(Date.now() - 10_000) } }
     );
     const expiredRes = await creatorAgent
-      .post('/api/creators/register')
+      .post('/api/creators/validate-code')
       .set('X-CSRF-Token', creatorCsrf)
       .send({
-        fullName: 'Expired Creator',
-        awardCategory: 'Best Vlogger Award',
-        profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/sample.jpg',
-        instagramUrl: 'https://instagram.com/expired_creator',
-        email: 'expired@creator.test',
-        phone: '9876500002',
         accessCode: expiredPlain,
       });
     expect(expiredRes.status).toBe(410);
@@ -337,21 +363,41 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
       .send({});
     expect(revPatch.status).toBe(200);
     const revokedRes = await creatorAgent
-      .post('/api/creators/register')
+      .post('/api/creators/validate-code')
       .set('X-CSRF-Token', creatorCsrf)
       .send({
-        fullName: 'Revoked Creator',
-        awardCategory: 'Best Content Creator Award',
-        profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/sample.jpg',
-        instagramUrl: 'https://instagram.com/revoked_creator',
-        email: 'revoked@creator.test',
-        phone: '9876500003',
         accessCode: revPlain,
       });
     expect(revokedRes.status).toBe(403);
     expect(revokedRes.body.error.code).toBe('ACCESS_CODE_REVOKED');
 
-    // 5. Valid registration succeeds in pending state; public profile and voting are blocked until approval.
+    // 5. Verified code requires participant sign-in; after Google auth, registration succeeds in pending state.
+    await creatorAgent
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({ accessCode: activeCode })
+      .expect(200);
+
+    const unauthReg = await creatorAgent
+      .post('/api/creators/register')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({
+        fullName: 'Pending Star',
+        awardCategory: 'Best Influencer Award',
+        profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/sample.jpg',
+        instagramUrl: 'https://instagram.com/pending_star',
+        email: 'pending@creator.test',
+        phone: '9876500004',
+      });
+    expect(unauthReg.status).toBe(401);
+    expect(unauthReg.body.error.code).toBe('REGISTRATION_AUTH_REQUIRED');
+
+    await creatorAgent
+      .post('/api/creators/auth/google')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({ idToken: 'token:creator-alpha' })
+      .expect(200);
+
     const validReg = await creatorAgent
       .post('/api/creators/register')
       .set('X-CSRF-Token', creatorCsrf)
@@ -393,17 +439,11 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
     expect(votePending.status).toBe(403);
     expect(votePending.body.error.code).toBe('INFLUENCER_NOT_APPROVED');
 
-    // 6. Reused code cannot be redeemed again.
+    // 6. Reused code cannot be validated or redeemed again.
     const reuseRes = await creatorAgent
-      .post('/api/creators/register')
+      .post('/api/creators/validate-code')
       .set('X-CSRF-Token', creatorCsrf)
       .send({
-        fullName: 'Reuse Attempt',
-        awardCategory: 'Best Influencer Award',
-        profilePhotoUrl: 'https://res.cloudinary.com/demo/image/upload/sample.jpg',
-        instagramUrl: 'https://instagram.com/reuse_attempt',
-        email: 'reuse@creator.test',
-        phone: '9876500005',
         accessCode: activeCode,
       });
     expect(reuseRes.status).toBe(409);
@@ -751,6 +791,31 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
     const [csrf1, csrf2] = await Promise.all([
       getCsrfToken(agent1),
       getCsrfToken(agent2),
+    ]);
+
+    await Promise.all([
+      agent1
+        .post('/api/creators/validate-code')
+        .set('X-CSRF-Token', csrf1)
+        .send({ accessCode: plainCode })
+        .expect(200),
+      agent2
+        .post('/api/creators/validate-code')
+        .set('X-CSRF-Token', csrf2)
+        .send({ accessCode: plainCode })
+        .expect(200),
+    ]);
+    await Promise.all([
+      agent1
+        .post('/api/creators/auth/google')
+        .set('X-CSRF-Token', csrf1)
+        .send({ idToken: 'token:creator-alpha' })
+        .expect(200),
+      agent2
+        .post('/api/creators/auth/google')
+        .set('X-CSRF-Token', csrf2)
+        .send({ idToken: 'token:creator-beta' })
+        .expect(200),
     ]);
 
     const [reg1, reg2] = await Promise.all([

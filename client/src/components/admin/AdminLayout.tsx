@@ -11,6 +11,7 @@ interface NavItem {
 
 const ADMIN_NAV_ITEMS: NavItem[] = [
   { to: '/admin/overview', label: 'Overview', adminOnly: true },
+  { to: '/admin/codes', label: 'Access Codes', adminOnly: true },
   { to: '/admin/influencers', label: 'Participants' },
   { to: '/admin/awards', label: 'Awards & Winners', adminOnly: true },
   { to: '/admin/voters', label: 'Voters & Votes', adminOnly: true },

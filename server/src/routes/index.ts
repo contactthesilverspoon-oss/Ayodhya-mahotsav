@@ -25,7 +25,10 @@ export function createApiRouter(env: AppEnv, deps: ApiRouterDeps): Router {
   router.use('/event', createEventRouter(env));
   router.use('/staff', createStaffRouter(env));
   router.use('/admin', createAdminRouter(env, deps.archiveStorageDriver));
-  router.use('/creators', createCreatorRouter(env, deps.turnstileVerifier));
+  router.use(
+    '/creators',
+    createCreatorRouter(env, deps.googleTokenVerifier, deps.turnstileVerifier)
+  );
   router.use('/', createPublicAndVotingRouter(env, deps.turnstileVerifier));
 
   return router;

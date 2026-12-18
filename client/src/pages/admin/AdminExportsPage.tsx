@@ -270,6 +270,7 @@ export function AdminExportsPage() {
             >
               <option value="complete_report">Complete Report (All Operational Datasets)</option>
               <option value="participants">Participants</option>
+              <option value="codes">Registration Access Codes</option>
               <option value="leaderboard">Awards &amp; Winners Leaderboard</option>
               <option value="voters">Voter Identity Ledger (Protected Prefix)</option>
               <option value="votes">Vote Records</option>
@@ -502,6 +503,7 @@ export function AdminExportsPage() {
               className="mt-1 w-full rounded-lg border border-[#E5D8C0] bg-white px-3 py-2 text-sm"
             >
               <option value="influencers">Participants</option>
+              <option value="codes">Registration Access Codes</option>
               <option value="votes">Operational Votes</option>
               <option value="device_risks">Device Risk Records</option>
             </select>

@@ -18,6 +18,11 @@ const AdminOverviewPage = lazy(() =>
     default: mod.AdminOverviewPage,
   }))
 );
+const StaffAccessCodesPage = lazy(() =>
+  import('./pages/admin/StaffAccessCodesPage').then((mod) => ({
+    default: mod.StaffAccessCodesPage,
+  }))
+);
 const StaffInfluencersPage = lazy(() =>
   import('./pages/admin/StaffInfluencersPage').then((mod) => ({
     default: mod.StaffInfluencersPage,
@@ -89,7 +94,7 @@ export function App() {
               <Route index element={<Navigate to="/admin/overview" replace />} />
               <Route path="overview" element={<AdminOverviewPage />} />
               <Route path="mediators" element={<Navigate to="/admin/overview" replace />} />
-              <Route path="codes" element={<Navigate to="/admin/overview" replace />} />
+              <Route path="codes" element={<StaffAccessCodesPage />} />
               <Route path="influencers" element={<StaffInfluencersPage />} />
               <Route path="awards" element={<AdminAwardsPage />} />
               <Route path="voters" element={<AdminVotersPage />} />

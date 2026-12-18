@@ -1,15 +1,18 @@
+import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import type { AppEnv } from '../config/env.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { Admin } from '../models/Admin.js';
 import { Mediator } from '../models/Mediator.js';
-import { verifyPassword } from '../utils/crypto.js';
+import { generateRandomToken, verifyPassword } from '../utils/crypto.js';
 import { normalizeEmail } from '../utils/sanitize.js';
 import { recordAuditLog } from './audit.service.js';
 import type { VerifiedGoogleIdentity } from './googleAuth.service.js';
 
 export const STAFF_COOKIE_NAME = 'am_staff_session';
 export const VOTER_COOKIE_NAME = 'am_voter_session';
+export const CREATOR_CODE_COOKIE_NAME = 'am_creator_code_session';
+export const CREATOR_AUTH_COOKIE_NAME = 'am_creator_auth_session';
 
 const MAX_FAILED_LOGINS = 5;
 const LOCKOUT_MS = 15 * 60 * 1000;
@@ -26,6 +29,159 @@ export interface VoterTokenPayload {
   sub: string;
   email: string;
   name: string;
+}
+
+export interface CreatorCodeSessionPayload {
+  codeId: string;
+  codeHash: string;
+  codeLast4: string;
+  label: string;
+  codeExpiresAtIso: string;
+  nonce: string;
+}
+
+export interface CreatorAuthSessionPayload {
+  sub: string;
+  email: string;
+  name: string;
+  codeId: string;
+  codeHash: string;
+  codeLast4: string;
+}
+
+function getCreatorOnboardingJwtSecret(env: AppEnv): string {
+  return crypto
+    .createHmac('sha256', env.accessCodeHmacSecret)
+    .update(`creator-onboarding:${env.voterJwtSecret}`, 'utf8')
+    .digest('hex');
+}
+
+export function signCreatorCodeSessionToken(
+  payload: Omit<CreatorCodeSessionPayload, 'nonce'>,
+  env: AppEnv
+): string {
+  return jwt.sign(
+    {
+      ...payload,
+      nonce: generateRandomToken(16),
+    },
+    getCreatorOnboardingJwtSecret(env),
+    {
+      expiresIn: '30m',
+      issuer: 'ayodhya-mahotsav-api',
+      audience: 'creator-code-session',
+    }
+  );
+}
+
+export function verifyCreatorCodeSessionToken(
+  token: string,
+  env: AppEnv
+): CreatorCodeSessionPayload {
+  try {
+    const decoded = jwt.verify(token, getCreatorOnboardingJwtSecret(env), {
+      issuer: 'ayodhya-mahotsav-api',
+      audience: 'creator-code-session',
+    }) as Partial<CreatorCodeSessionPayload>;
+
+    if (
+      typeof decoded.codeId !== 'string' ||
+      typeof decoded.codeHash !== 'string' ||
+      typeof decoded.codeLast4 !== 'string' ||
+      typeof decoded.label !== 'string' ||
+      typeof decoded.codeExpiresAtIso !== 'string' ||
+      typeof decoded.nonce !== 'string'
+    ) {
+      throw new AppError(
+        'Invalid access code verification session.',
+        403,
+        'REGISTRATION_CODE_REQUIRED'
+      );
+    }
+
+    const codeExpiryMs = new Date(decoded.codeExpiresAtIso).getTime();
+    if (Number.isNaN(codeExpiryMs) || codeExpiryMs <= Date.now()) {
+      throw new AppError(
+        'This registration access code has expired.',
+        410,
+        'ACCESS_CODE_EXPIRED'
+      );
+    }
+
+    return {
+      codeId: decoded.codeId,
+      codeHash: decoded.codeHash,
+      codeLast4: decoded.codeLast4,
+      label: decoded.label,
+      codeExpiresAtIso: decoded.codeExpiresAtIso,
+      nonce: decoded.nonce,
+    };
+  } catch (err) {
+    if (err instanceof AppError) {
+      throw err;
+    }
+    throw new AppError(
+      'Valid access code verification is required before registering.',
+      403,
+      'REGISTRATION_CODE_REQUIRED'
+    );
+  }
+}
+
+export function signCreatorAuthSessionToken(
+  payload: CreatorAuthSessionPayload,
+  env: AppEnv
+): string {
+  return jwt.sign(payload, getCreatorOnboardingJwtSecret(env), {
+    expiresIn: '30m',
+    issuer: 'ayodhya-mahotsav-api',
+    audience: 'creator-auth-session',
+  });
+}
+
+export function verifyCreatorAuthSessionToken(
+  token: string,
+  env: AppEnv
+): CreatorAuthSessionPayload {
+  try {
+    const decoded = jwt.verify(token, getCreatorOnboardingJwtSecret(env), {
+      issuer: 'ayodhya-mahotsav-api',
+      audience: 'creator-auth-session',
+    }) as Partial<CreatorAuthSessionPayload>;
+
+    if (
+      typeof decoded.sub !== 'string' ||
+      typeof decoded.email !== 'string' ||
+      typeof decoded.name !== 'string' ||
+      typeof decoded.codeId !== 'string' ||
+      typeof decoded.codeHash !== 'string' ||
+      typeof decoded.codeLast4 !== 'string'
+    ) {
+      throw new AppError(
+        'Participant sign-in is required before accessing registration.',
+        401,
+        'REGISTRATION_AUTH_REQUIRED'
+      );
+    }
+
+    return {
+      sub: decoded.sub,
+      email: decoded.email,
+      name: decoded.name,
+      codeId: decoded.codeId,
+      codeHash: decoded.codeHash,
+      codeLast4: decoded.codeLast4,
+    };
+  } catch (err) {
+    if (err instanceof AppError) {
+      throw err;
+    }
+    throw new AppError(
+      'Participant sign-in is required before accessing registration.',
+      401,
+      'REGISTRATION_AUTH_REQUIRED'
+    );
+  }
 }
 
 export function getAuthCookieOptions(isProduction: boolean, maxAgeMs: number) {

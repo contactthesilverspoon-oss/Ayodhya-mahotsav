@@ -149,7 +149,9 @@ export async function verifyCodeAvailability(env: AppEnv, plainCode: string) {
   const record = await RegistrationAccessCode.findOne({
     codeHash,
     deletedAt: null,
-  }).lean();
+  })
+    .select('+codeHash')
+    .lean();
 
   if (!record) {
     throw new AppError('Invalid registration access code.', 404, 'INVALID_ACCESS_CODE');
@@ -166,12 +168,15 @@ export async function verifyCodeAvailability(env: AppEnv, plainCode: string) {
 
   return {
     valid: true,
+    codeId: record._id.toString(),
+    codeHash: record.codeHash,
+    codeLast4: record.codeLast4,
     label: record.label,
     expiresAt: record.expiresAt.toISOString(),
   };
 }
 
-export interface DirectParticipantInput {
+export interface CreatorRegistrationInput {
   fullName: string;
   awardCategory: AwardCategory;
   profilePhotoUrl: string;
@@ -180,17 +185,61 @@ export interface DirectParticipantInput {
   email: string;
   phone: string;
   bio?: string | undefined;
+  accessCode?: string | undefined;
   turnstileToken?: string | undefined;
 }
 
-export async function registerDirectInfluencer(params: {
+export interface CreatorRegistrationSessionBinding {
+  codeId: string;
+  codeHash: string;
+  googleSub: string;
+  googleEmail: string;
+}
+
+export async function redeemCodeAndRegisterInfluencer(params: {
   env: AppEnv;
-  input: DirectParticipantInput;
+  input: CreatorRegistrationInput;
+  session: CreatorRegistrationSessionBinding;
   remoteIp: string;
   ipHash: string | null;
   turnstileVerifier: TurnstileVerifier;
 }) {
-  const { env, input, remoteIp, ipHash, turnstileVerifier } = params;
+  const {
+    env,
+    input,
+    session: boundSession,
+    remoteIp,
+    ipHash,
+    turnstileVerifier,
+  } = params;
+
+  if (!mongoose.isValidObjectId(boundSession.codeId)) {
+    throw new AppError(
+      'Please verify a valid registration access code first.',
+      403,
+      'REGISTRATION_CODE_REQUIRED'
+    );
+  }
+
+  if (input.accessCode !== undefined && input.accessCode.trim().length > 0) {
+    const normalizedCode = normalizeAccessCode(input.accessCode);
+    const providedHash = hmacSha256(env.accessCodeHmacSecret, normalizedCode);
+    if (providedHash !== boundSession.codeHash) {
+      await recordAuditLog({
+        actorRole: 'creator',
+        action: 'ACCESS_CODE_REASSIGNMENT_BLOCKED',
+        targetType: 'RegistrationAccessCode',
+        targetId: boundSession.codeId,
+        outcome: 'blocked',
+        ipHash,
+      });
+      throw new AppError(
+        'Submitted access code does not match your verified session.',
+        403,
+        'ACCESS_CODE_REASSIGNMENT_BLOCKED'
+      );
+    }
+  }
 
   if (env.turnstileConfigured) {
     const token = input.turnstileToken?.trim() ?? '';
@@ -201,6 +250,7 @@ export async function registerDirectInfluencer(params: {
         actorRole: 'creator',
         action: 'REGISTER_TURNSTILE_FAILED',
         outcome: 'blocked',
+        metadata: { codeId: boundSession.codeId },
         ipHash,
       });
       throw new AppError(
@@ -227,126 +277,18 @@ export async function registerDirectInfluencer(params: {
     );
   }
 
-  const influencerId = new mongoose.Types.ObjectId();
-
-  const createdInfluencer = await runInTransaction(async (session) => {
-    const duplicateRegistration = await Influencer.findOne({
-      $or: [{ email: normalizedEmail }, { phone: normalizedPhone }],
-      approvalStatus: mongoose.trusted({ $in: ['pending', 'approved'] }),
-      deletedAt: null,
-    })
-      .session(session)
-      .select('_id email phone')
-      .lean();
-
-    if (duplicateRegistration) {
-      throw new AppError(
-        'A participant registration with this email address or phone number already exists and is pending review or approved.',
-        409,
-        'DUPLICATE_REGISTRATION'
-      );
-    }
-
-    const uniqueSuffix = crypto.randomBytes(3).toString('hex');
-    const slug = `${slugifyName(input.fullName)}-${uniqueSuffix}`;
-
-    const [influencer] = await Influencer.create(
-      [
-        {
-          _id: influencerId,
-          fullName: input.fullName.trim(),
-          slug,
-          awardCategory: input.awardCategory,
-          profilePhotoUrl: input.profilePhotoUrl.trim(),
-          profilePhotoPublicId: input.profilePhotoPublicId?.trim() ?? null,
-          instagramUrl: normalizedInstagram,
-          email: normalizedEmail,
-          phone: normalizedPhone,
-          bio: input.bio?.trim() ?? null,
-          registrationCodeId: null,
-          registrationSource: 'direct',
-          approvalStatus: 'pending',
-          isActive: true,
-          publicLinkActive: false,
-          voteCount: 0,
-        },
-      ],
-      { session }
-    );
-
-    return influencer!;
-  });
-
-  await recordAuditLog({
-    actorId: createdInfluencer._id.toString(),
-    actorRole: 'creator',
-    action: 'PARTICIPANT_REGISTERED',
-    targetType: 'Influencer',
-    targetId: createdInfluencer._id.toString(),
-    outcome: 'success',
-    metadata: {
-      awardCategory: createdInfluencer.awardCategory,
-      approvalStatus: 'pending',
-      registrationSource: 'direct',
-    },
-    ipHash,
-  });
-
-  return createdInfluencer;
-}
-
-export interface CreatorRegistrationInput {
-  fullName: string;
-  awardCategory: AwardCategory;
-  profilePhotoUrl: string;
-  profilePhotoPublicId?: string | undefined;
-  instagramUrl: string;
-  email: string;
-  phone: string;
-  bio?: string | undefined;
-  accessCode: string;
-}
-
-export async function redeemCodeAndRegisterInfluencer(params: {
-  env: AppEnv;
-  input: CreatorRegistrationInput;
-  ipHash: string | null;
-}) {
-  const { env, input, ipHash } = params;
-  const normalizedCode = normalizeAccessCode(input.accessCode);
-  if (normalizedCode.length < 8) {
-    throw new AppError('Invalid registration access code.', 400, 'INVALID_ACCESS_CODE');
-  }
-
-  assertValidProfilePhotoUrl(input.profilePhotoUrl, env);
-
-  const codeHash = hmacSha256(env.accessCodeHmacSecret, normalizedCode);
-  const normalizedEmail = normalizeEmail(input.email);
-  const normalizedPhone = normalizePhone(input.phone);
-
-  let normalizedInstagram: string;
-  try {
-    normalizedInstagram = normalizeInstagramUrl(input.instagramUrl);
-  } catch (err) {
-    throw new AppError(
-      err instanceof Error ? err.message : 'Invalid Instagram URL.',
-      400,
-      'INVALID_INSTAGRAM_URL'
-    );
-  }
-
   const now = new Date();
   const influencerId = new mongoose.Types.ObjectId();
 
   let createdInfluencer;
   try {
-    createdInfluencer = await runInTransaction(async (session) => {
+    createdInfluencer = await runInTransaction(async (mongoSession) => {
       const duplicateRegistration = await Influencer.findOne({
         email: normalizedEmail,
         approvalStatus: mongoose.trusted({ $in: ['pending', 'approved'] }),
         deletedAt: null,
       })
-        .session(session)
+        .session(mongoSession)
         .select('_id')
         .lean();
 
@@ -360,7 +302,8 @@ export async function redeemCodeAndRegisterInfluencer(params: {
 
       const redeemedCode = await RegistrationAccessCode.findOneAndUpdate(
         {
-          codeHash,
+          _id: new mongoose.Types.ObjectId(boundSession.codeId),
+          codeHash: boundSession.codeHash,
           status: 'active',
           deletedAt: null,
           expiresAt: mongoose.trusted({ $gt: now }),
@@ -372,12 +315,15 @@ export async function redeemCodeAndRegisterInfluencer(params: {
             redeemedByInfluencerId: influencerId,
           },
         },
-        { returnDocument: 'after', session }
+        { returnDocument: 'after', session: mongoSession }
       );
 
       if (!redeemedCode) {
-        const existing = await RegistrationAccessCode.findOne({ codeHash })
-          .session(session)
+        const existing = await RegistrationAccessCode.findOne({
+          _id: new mongoose.Types.ObjectId(boundSession.codeId),
+          deletedAt: null,
+        })
+          .session(mongoSession)
           .lean();
 
         if (!existing) {
@@ -428,7 +374,7 @@ export async function redeemCodeAndRegisterInfluencer(params: {
             voteCount: 0,
           },
         ],
-        { session }
+        { session: mongoSession }
       );
 
       return { influencer: influencer!, codeLast4: redeemedCode.codeLast4 };
@@ -438,6 +384,8 @@ export async function redeemCodeAndRegisterInfluencer(params: {
       await recordAuditLog({
         actorRole: 'creator',
         action: 'ACCESS_CODE_REDEMPTION_FAILED',
+        targetType: 'RegistrationAccessCode',
+        targetId: boundSession.codeId,
         outcome: 'blocked',
         metadata: { errorCode: err.code },
         ipHash,
@@ -449,6 +397,8 @@ export async function redeemCodeAndRegisterInfluencer(params: {
       await recordAuditLog({
         actorRole: 'creator',
         action: 'ACCESS_CODE_REDEMPTION_CONFLICT',
+        targetType: 'RegistrationAccessCode',
+        targetId: boundSession.codeId,
         outcome: 'blocked',
         ipHash,
       });

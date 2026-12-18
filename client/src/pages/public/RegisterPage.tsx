@@ -1,5 +1,6 @@
 import axios from 'axios';
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -8,24 +9,18 @@ import {
 } from 'react';
 import { clientEnv } from '../../config/env';
 import { AWARD_CATEGORIES, type AwardCategory } from '../../constants/awards';
-import { apiClient, getApiErrorMessage } from '../../lib/api';
-
-declare global {
-  interface Window {
-    turnstile?: {
-      render: (
-        el: HTMLElement,
-        opts: {
-          sitekey: string;
-          callback: (token: string) => void;
-          'expired-callback'?: () => void;
-          'error-callback'?: () => void;
-        }
-      ) => string;
-      reset: (widgetId?: string) => void;
-    };
-  }
-}
+import {
+  apiClient,
+  getApiErrorCode,
+  getApiErrorMessage,
+} from '../../lib/api';
+import {
+  GOOGLE_GSI_SCRIPT_ID,
+  GOOGLE_GSI_SCRIPT_URL,
+  TURNSTILE_SCRIPT_ID,
+  TURNSTILE_SCRIPT_URL,
+  loadExternalScript,
+} from '../../lib/externalScripts';
 
 interface CloudinaryUploadParams {
   cloudName: string;
@@ -36,9 +31,35 @@ interface CloudinaryUploadParams {
   signature: string;
 }
 
+interface VerifiedCodeEntry {
+  label: string;
+  codeLast4: string;
+  expiresAt: string;
+}
+
+interface ParticipantAuthSession {
+  email: string;
+  name: string;
+}
+
+interface CreatorSessionResponse {
+  ok: boolean;
+  codeVerified: boolean;
+  authenticated: boolean;
+  entry: VerifiedCodeEntry | null;
+  participantAuth: ParticipantAuthSession | null;
+}
+
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const TURNSTILE_SCRIPT_ID = 'cf-turnstile-sdk';
+const RESET_TO_CODE_ERRORS = new Set([
+  'REGISTRATION_CODE_REQUIRED',
+  'INVALID_ACCESS_CODE',
+  'ACCESS_CODE_EXPIRED',
+  'ACCESS_CODE_REVOKED',
+  'ACCESS_CODE_REDEEMED',
+  'ACCESS_CODE_REASSIGNMENT_BLOCKED',
+]);
 
 async function verifyImageBinarySignature(file: File): Promise<boolean> {
   const headerBuffer = await file.slice(0, 12).arrayBuffer();
@@ -80,43 +101,22 @@ async function verifyImageBinarySignature(file: File): Promise<boolean> {
   return isRiff && isWebp;
 }
 
-function loadTurnstileScript(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const existing = document.getElementById(
-      TURNSTILE_SCRIPT_ID
-    ) as HTMLScriptElement | null;
-    if (existing) {
-      if (window.turnstile || existing.dataset.loaded === 'true') {
-        resolve();
-      } else {
-        existing.addEventListener('load', () => resolve(), { once: true });
-        existing.addEventListener(
-          'error',
-          () => reject(new Error('Failed to load Turnstile')),
-          { once: true }
-        );
-      }
-      return;
-    }
-
-    const script = document.createElement('script');
-    script.id = TURNSTILE_SCRIPT_ID;
-    script.src =
-      'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-    script.async = true;
-    script.defer = true;
-    script.addEventListener('load', () => {
-      script.dataset.loaded = 'true';
-      resolve();
-    });
-    script.addEventListener('error', () => {
-      reject(new Error('Failed to load Turnstile'));
-    });
-    document.head.appendChild(script);
-  });
-}
-
 export function RegisterPage() {
+  // Onboarding gates: Step 1 (Access Code) -> Step 2 (Participant Google Sign-In) -> Step 3 (Form)
+  const [sessionLoading, setSessionLoading] = useState(true);
+  const [verifiedEntry, setVerifiedEntry] = useState<VerifiedCodeEntry | null>(null);
+  const [participantAuth, setParticipantAuth] =
+    useState<ParticipantAuthSession | null>(null);
+
+  const [accessCodeInput, setAccessCodeInput] = useState('');
+  const [verifyingCode, setVerifyingCode] = useState(false);
+  const [codeError, setCodeError] = useState<string | null>(null);
+
+  const [verifyingGoogle, setVerifyingGoogle] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+
+  // Registration form fields (Step 3)
   const [fullName, setFullName] = useState('');
   const [awardCategory, setAwardCategory] = useState<AwardCategory | ''>('');
   const [instagramUrl, setInstagramUrl] = useState('');
@@ -148,17 +148,130 @@ export function RegisterPage() {
     message: string;
   } | null>(null);
 
+  const syncSession = useCallback(async () => {
+    setSessionLoading(true);
+    try {
+      const res = await apiClient.get<CreatorSessionResponse>('/creators/session');
+      if (res.data.codeVerified && res.data.entry) {
+        setVerifiedEntry(res.data.entry);
+        if (res.data.authenticated && res.data.participantAuth) {
+          setParticipantAuth(res.data.participantAuth);
+          setFullName((prev) =>
+            prev.trim().length > 0 ? prev : res.data.participantAuth!.name
+          );
+          setEmail((prev) =>
+            prev.trim().length > 0 ? prev : res.data.participantAuth!.email
+          );
+        } else {
+          setParticipantAuth(null);
+        }
+      } else {
+        setVerifiedEntry(null);
+        setParticipantAuth(null);
+      }
+    } catch {
+      setVerifiedEntry(null);
+      setParticipantAuth(null);
+    } finally {
+      setSessionLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
+    void syncSession();
     return () => {
       if (photoPreviewRef.current) {
         URL.revokeObjectURL(photoPreviewRef.current);
       }
     };
-  }, []);
+  }, [syncSession]);
 
+  // Mount Google Identity Services button strictly during Step 2 (after code verification, before auth).
   useEffect(() => {
     if (
+      sessionLoading ||
       submittedRecord ||
+      !verifiedEntry ||
+      participantAuth ||
+      !clientEnv.googleClientId ||
+      !googleBtnRef.current
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    loadExternalScript(GOOGLE_GSI_SCRIPT_URL, GOOGLE_GSI_SCRIPT_ID)
+      .then(() => {
+        if (cancelled || !window.google || !googleBtnRef.current) return;
+        window.google.accounts.id.initialize({
+          client_id: clientEnv.googleClientId,
+          callback: async (resp) => {
+            if (!resp.credential) return;
+            setVerifyingGoogle(true);
+            setAuthError(null);
+            try {
+              const authRes = await apiClient.post<{
+                ok: boolean;
+                participantAuth: ParticipantAuthSession;
+                entry: VerifiedCodeEntry;
+              }>('/creators/auth/google', { idToken: resp.credential });
+
+              setVerifiedEntry(authRes.data.entry);
+              setParticipantAuth(authRes.data.participantAuth);
+              setFullName((prev) =>
+                prev.trim().length > 0
+                  ? prev
+                  : authRes.data.participantAuth.name
+              );
+              setEmail((prev) =>
+                prev.trim().length > 0
+                  ? prev
+                  : authRes.data.participantAuth.email
+              );
+            } catch (err) {
+              const errCode = getApiErrorCode(err);
+              const msg = getApiErrorMessage(
+                err,
+                'Google sign-in verification failed. Please retry.'
+              );
+              if (errCode && RESET_TO_CODE_ERRORS.has(errCode)) {
+                setVerifiedEntry(null);
+                setParticipantAuth(null);
+                setCodeError(msg);
+              } else {
+                setAuthError(msg);
+              }
+            } finally {
+              setVerifyingGoogle(false);
+            }
+          },
+        });
+        googleBtnRef.current.innerHTML = '';
+        window.google.accounts.id.renderButton(googleBtnRef.current, {
+          theme: 'outline',
+          size: 'large',
+          width: 280,
+          text: 'continue_with',
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAuthError('Unable to load Google Sign-In widget.');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionLoading, submittedRecord, verifiedEntry, participantAuth]);
+
+  // Mount Cloudflare Turnstile widget strictly during Step 3 (verified & authenticated form).
+  useEffect(() => {
+    if (
+      sessionLoading ||
+      submittedRecord ||
+      !verifiedEntry ||
+      !participantAuth ||
       !clientEnv.turnstileSiteKey ||
       !turnstileBoxRef.current
     ) {
@@ -166,7 +279,7 @@ export function RegisterPage() {
     }
 
     let cancelled = false;
-    loadTurnstileScript()
+    loadExternalScript(TURNSTILE_SCRIPT_URL, TURNSTILE_SCRIPT_ID)
       .then(() => {
         if (cancelled || !window.turnstile || !turnstileBoxRef.current) return;
         turnstileBoxRef.current.innerHTML = '';
@@ -197,7 +310,87 @@ export function RegisterPage() {
     return () => {
       cancelled = true;
     };
-  }, [submittedRecord]);
+  }, [sessionLoading, submittedRecord, verifiedEntry, participantAuth]);
+
+  const handleValidateCode = async (e: FormEvent) => {
+    e.preventDefault();
+    if (verifyingCode) return;
+
+    const trimmed = accessCodeInput.trim();
+    if (trimmed.length < 8) {
+      setCodeError('Please enter the full single-use access code.');
+      return;
+    }
+
+    setVerifyingCode(true);
+    setCodeError(null);
+    setAuthError(null);
+    setSubmitError(null);
+
+    try {
+      const res = await apiClient.post<{
+        ok: boolean;
+        valid: boolean;
+        label: string;
+        codeLast4: string;
+        expiresAt: string;
+      }>('/creators/validate-code', {
+        accessCode: trimmed,
+      });
+
+      setVerifiedEntry({
+        label: res.data.label,
+        codeLast4: res.data.codeLast4,
+        expiresAt: res.data.expiresAt,
+      });
+      setParticipantAuth(null);
+      setAccessCodeInput('');
+    } catch (err) {
+      setVerifiedEntry(null);
+      setParticipantAuth(null);
+      setCodeError(
+        getApiErrorMessage(err, 'Invalid or unavailable registration access code.')
+      );
+    } finally {
+      setVerifyingCode(false);
+    }
+  };
+
+  const handleResetSession = async (scope: 'auth' | 'all') => {
+    setCodeError(null);
+    setAuthError(null);
+    setSubmitError(null);
+    setTurnstileToken(null);
+
+    try {
+      await apiClient.post('/creators/logout', { scope });
+    } catch {
+      // Safe fallback to clearing client UI state even if network call fails
+    }
+
+    setParticipantAuth(null);
+    if (scope === 'all') {
+      setVerifiedEntry(null);
+    }
+  };
+
+  const recoverFromSessionError = async (err: unknown) => {
+    const errCode = getApiErrorCode(err);
+    const msg = getApiErrorMessage(err, 'Unable to complete registration.');
+
+    if (errCode && RESET_TO_CODE_ERRORS.has(errCode)) {
+      setVerifiedEntry(null);
+      setParticipantAuth(null);
+      setCodeError(msg);
+      return true;
+    }
+    if (errCode === 'REGISTRATION_AUTH_REQUIRED') {
+      setParticipantAuth(null);
+      setAuthError(msg);
+      return true;
+    }
+    return false;
+  };
 
   const handlePhotoSelect = async (e: ChangeEvent<HTMLInputElement>) => {
     const inputEl = e.target;
@@ -269,12 +462,14 @@ export function RegisterPage() {
     } catch (err) {
       setUploadedPhotoUrl('');
       setUploadedPhotoPublicId('');
-      setPhotoError(
-        getApiErrorMessage(
-          err,
-          'Image upload failed. Please try another JPG, PNG, or WebP photo.'
-        )
-      );
+      if (!(await recoverFromSessionError(err))) {
+        setPhotoError(
+          getApiErrorMessage(
+            err,
+            'Image upload failed. Please try another JPG, PNG, or WebP photo.'
+          )
+        );
+      }
     } finally {
       setUploadingPhoto(false);
     }
@@ -361,10 +556,12 @@ export function RegisterPage() {
         message: res.data.registration.message,
       });
     } catch (err) {
-      setSubmitError(getApiErrorMessage(err, 'Unable to complete registration.'));
-      if (window.turnstile && turnstileWidgetIdRef.current) {
-        window.turnstile.reset(turnstileWidgetIdRef.current);
-        setTurnstileToken(null);
+      if (!(await recoverFromSessionError(err))) {
+        setSubmitError(getApiErrorMessage(err, 'Unable to complete registration.'));
+        if (window.turnstile && turnstileWidgetIdRef.current) {
+          window.turnstile.reset(turnstileWidgetIdRef.current);
+          setTurnstileToken(null);
+        }
       }
     } finally {
       setSubmitting(false);
@@ -372,6 +569,13 @@ export function RegisterPage() {
   };
 
   const turnstileRequired = Boolean(clientEnv.turnstileSiteKey);
+  const currentStep = submittedRecord
+    ? 4
+    : verifiedEntry && participantAuth
+      ? 3
+      : verifiedEntry
+        ? 2
+        : 1;
 
   return (
     <div className="min-h-screen bg-[#FAF6EE] px-3 py-8 text-[#1F1A17] sm:px-4 sm:py-14">
@@ -389,8 +593,39 @@ export function RegisterPage() {
             </span>
           </div>
           <p className="mt-2 text-xs font-semibold uppercase tracking-[0.18em] text-[#B4431F]">
-            Official Participant Registration
+            Participant Onboarding Portal
           </p>
+
+          {!submittedRecord ? (
+            <nav
+              aria-label="Registration steps"
+              className="mt-5 grid grid-cols-3 gap-2 text-left text-[11px]"
+            >
+              {[
+                { step: 1, title: '1. Access Code' },
+                { step: 2, title: '2. Sign In' },
+                { step: 3, title: '3. Submit Entry' },
+              ].map((item) => {
+                const done = currentStep > item.step;
+                const active = currentStep === item.step;
+                return (
+                  <div
+                    key={item.step}
+                    className={`rounded-lg border px-2.5 py-2 font-semibold ${
+                      active
+                        ? 'border-[#B4431F] bg-white text-[#B4431F]'
+                        : done
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                          : 'border-[#E5D8C0] bg-[#F3ECDE]/60 text-[#75685D]'
+                    }`}
+                  >
+                    {done ? '✓ ' : ''}
+                    {item.title}
+                  </div>
+                );
+              })}
+            </nav>
+          ) : null}
         </header>
 
         {submittedRecord ? (
@@ -441,24 +676,183 @@ export function RegisterPage() {
                 </span>
               </p>
               <p className="mt-2">
-                Once an administrator reviews and approves your entry, your unique
-                voting link will be generated and shared with you.
+                Your single-use registration access code has been redeemed. Once an
+                administrator approves your entry, your unique voting link will be
+                activated.
               </p>
             </div>
           </section>
-        ) : (
+        ) : sessionLoading ? (
+          <section className="rounded-2xl border border-[#E5D8C0] bg-white p-6 text-center shadow-xs sm:p-8">
+            <p className="text-sm text-[#5A4F46]">Checking registration session...</p>
+          </section>
+        ) : !verifiedEntry ? (
+          /* STEP 1: Verify single-use registration access code */
           <section className="rounded-2xl border border-[#E5D8C0] bg-white p-5 shadow-xs sm:p-8">
             <div className="border-b border-[#E5D8C0] pb-4">
               <p className="text-xs font-semibold uppercase tracking-wider text-[#B4431F]">
-                Participant Enrollment
+                Step 1 of 3 · Invitation Verification
+              </p>
+              <h1 className="mt-1 font-display text-3xl font-bold text-[#1F1A17]">
+                Enter Access Code
+              </h1>
+              <p className="mt-1 text-xs leading-relaxed text-[#5A4F46]">
+                Enter the single-use registration code issued by the Ayodhya
+                Mahotsav administration desk to unlock participant sign-in.
+              </p>
+            </div>
+
+            {codeError ? (
+              <div
+                role="alert"
+                className="mt-4 rounded-lg border border-[#B4431F]/40 bg-red-50 px-4 py-3 text-sm text-[#8E3012]"
+              >
+                {codeError}
+              </div>
+            ) : null}
+
+            <form
+              onSubmit={(e) => void handleValidateCode(e)}
+              className="mt-6 space-y-4"
+              noValidate
+            >
+              <div>
+                <label
+                  htmlFor="access-code-input"
+                  className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                >
+                  Registration Access Code *
+                </label>
+                <input
+                  id="access-code-input"
+                  type="text"
+                  required
+                  autoComplete="off"
+                  disabled={verifyingCode}
+                  value={accessCodeInput}
+                  onChange={(e) => setAccessCodeInput(e.target.value)}
+                  placeholder="AYM-XXXX-XXXX-XXXX-XXXX"
+                  className="mt-1.5 w-full rounded-lg border border-[#E5D8C0] px-3.5 py-2.5 font-mono text-sm uppercase tracking-wider focus:border-[#B4431F] focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={verifyingCode}
+                className="w-full rounded-lg bg-[#B4431F] px-4 py-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#FAF6EE] hover:bg-[#8E3012] disabled:opacity-50"
+              >
+                {verifyingCode ? 'Verifying Access Code...' : 'Verify Access Code'}
+              </button>
+            </form>
+          </section>
+        ) : !participantAuth ? (
+          /* STEP 2: Participant login after access code verification */
+          <section className="rounded-2xl border border-[#E5D8C0] bg-white p-5 shadow-xs sm:p-8">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold">
+                    Access Code Verified · Entry: {verifiedEntry.label}
+                  </p>
+                  <p className="mt-0.5 text-emerald-800">
+                    Code ending in ••••-{verifiedEntry.codeLast4}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleResetSession('all')}
+                  className="font-semibold text-[#8E3012] underline"
+                >
+                  Use another code
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-5 border-b border-[#E5D8C0] pb-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#B4431F]">
+                Step 2 of 3 · Participant Authentication
+              </p>
+              <h1 className="mt-1 font-display text-3xl font-bold text-[#1F1A17]">
+                Sign In to Continue
+              </h1>
+              <p className="mt-1 text-xs leading-relaxed text-[#5A4F46]">
+                Authenticate your participant session with Google to unlock and
+                bind your registration form to this verified access code.
+              </p>
+            </div>
+
+            {authError ? (
+              <div
+                role="alert"
+                className="mt-4 rounded-lg border border-[#B4431F]/40 bg-red-50 px-4 py-3 text-sm text-[#8E3012]"
+              >
+                {authError}
+              </div>
+            ) : null}
+
+            <div className="mt-6 flex flex-col items-center justify-center rounded-xl border border-[#E5D8C0] bg-[#FAF6EE] p-5 text-center">
+              {clientEnv.googleClientId ? (
+                <>
+                  <div
+                    ref={googleBtnRef}
+                    className="flex min-h-[44px] items-center justify-center"
+                  />
+                  {verifyingGoogle ? (
+                    <p className="mt-3 text-xs text-[#5A4F46]">
+                      Verifying your Google account...
+                    </p>
+                  ) : null}
+                </>
+              ) : (
+                <p className="text-xs text-[#8E3012]">
+                  Google Sign-In is not configured for this registration portal.
+                </p>
+              )}
+            </div>
+          </section>
+        ) : (
+          /* STEP 3: Registration Form (Verified Code + Authenticated Participant) */
+          <section className="rounded-2xl border border-[#E5D8C0] bg-white p-5 shadow-xs sm:p-8">
+            <div className="mb-5 space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong className="font-semibold">Verified Code:</strong>{' '}
+                  ••••-{verifiedEntry.codeLast4} ({verifiedEntry.label})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleResetSession('all')}
+                  className="font-semibold text-[#8E3012] underline"
+                >
+                  Change code
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-200/70 pt-2">
+                <span>
+                  <strong className="font-semibold">Signed In As:</strong>{' '}
+                  {participantAuth.name} ({participantAuth.email})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleResetSession('auth')}
+                  className="font-semibold text-[#8E3012] underline"
+                >
+                  Switch Google account
+                </button>
+              </div>
+            </div>
+
+            <div className="border-b border-[#E5D8C0] pb-4">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#B4431F]">
+                Step 3 of 3 · Participant Enrollment
               </p>
               <h1 className="mt-1 font-display text-3xl font-bold text-[#1F1A17]">
                 Submit Your Entry
               </h1>
               <p className="mt-1 text-xs text-[#5A4F46]">
-                Complete your details and select one award category. Registrations enter
-                administrator review before public voting opens (18 Dec 2026 – 6 Jan
-                2027, IST).
+                Complete your details and select one award category. Registrations
+                enter administrator review before public voting opens (18 Dec 2026
+                – 6 Jan 2027, IST).
               </p>
             </div>
 

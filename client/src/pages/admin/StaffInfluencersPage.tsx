@@ -438,7 +438,7 @@ export function StaffInfluencersPage() {
                     <td className="px-4 py-3.5 text-xs">
                       <p className="font-medium text-[#1F1A17]">
                         {item.registrationSource === 'code' || item.codeLast4
-                          ? 'Legacy Code'
+                          ? `Code ••••-${item.codeLast4 ?? '—'}`
                           : 'Direct Portal'}
                       </p>
                       <p className="text-[#75685D]">
@@ -565,7 +565,7 @@ export function StaffInfluencersPage() {
                     <p className="text-[#75685D]">
                       Enrollment:{' '}
                       {detail.registrationSource === 'code' || detail.codeLast4
-                        ? `Legacy Code ••••-${detail.codeLast4 ?? '—'}`
+                        ? `Verified Code ••••-${detail.codeLast4 ?? '—'}`
                         : 'Direct /register Submission'}{' '}
                       · Votes Recorded:{' '}
                       <span className="font-semibold text-[#1F1A17]">

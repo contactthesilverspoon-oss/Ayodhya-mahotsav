@@ -169,6 +169,24 @@ describe('Award Categories, Admin Review, Audit Trail, Leaderboard & Migration',
     return res.body.plainCode as string;
   }
 
+  async function authenticateCreatorSession(
+    agent: ReturnType<typeof request.agent>,
+    csrf: string,
+    accessCode: string,
+    tokenId: string
+  ) {
+    await agent
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', csrf)
+      .send({ accessCode })
+      .expect(200);
+    await agent
+      .post('/api/creators/auth/google')
+      .set('X-CSRF-Token', csrf)
+      .send({ idToken: tokenId })
+      .expect(200);
+  }
+
   it('requires one of the 3 exact canonical award categories on registration and rejects missing or removed labels', async () => {
     const app = createTestApp();
     const { agent: adminAgent, csrf: adminCsrf } = await seedAdminAndLogin(app);
@@ -178,6 +196,8 @@ describe('Award Categories, Admin Review, Audit Trail, Leaderboard & Migration',
 
     const regAgent = request.agent(app);
     const regCsrf = await getCsrf(regAgent);
+
+    await authenticateCreatorSession(regAgent, regCsrf, code1, 'cat-creator-0');
 
     // 1. Missing category -> 400 without consuming access code
     await regAgent
@@ -225,6 +245,12 @@ describe('Award Categories, Admin Review, Audit Trail, Leaderboard & Migration',
     // 3. Valid canonical categories succeed
     for (const [idx, category] of AWARD_CATEGORIES.entries()) {
       const code = idx === 0 ? code1 : idx === 1 ? code2 : await issueCode(adminAgent, adminCsrf, `Cat ${idx}`);
+      await authenticateCreatorSession(
+        regAgent,
+        regCsrf,
+        code,
+        `cat-creator-${idx + 1}`
+      );
       const regRes = await regAgent
         .post('/api/creators/register')
         .set('X-CSRF-Token', regCsrf)
@@ -273,6 +299,7 @@ describe('Award Categories, Admin Review, Audit Trail, Leaderboard & Migration',
     const regAgent = request.agent(app);
     const regCsrf = await getCsrf(regAgent);
 
+    await authenticateCreatorSession(regAgent, regCsrf, codeA, 'cat-creator-a');
     const regA = await regAgent
       .post('/api/creators/register')
       .set('X-CSRF-Token', regCsrf)
@@ -288,6 +315,7 @@ describe('Award Categories, Admin Review, Audit Trail, Leaderboard & Migration',
       .expect(201);
     const idA = regA.body.registration.id as string;
 
+    await authenticateCreatorSession(regAgent, regCsrf, codeB, 'cat-creator-b');
     const regB = await regAgent
       .post('/api/creators/register')
       .set('X-CSRF-Token', regCsrf)

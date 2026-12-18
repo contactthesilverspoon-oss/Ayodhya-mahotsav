@@ -145,9 +145,21 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
   });
 
   it('handles Cloudinary upload-signature checks, duplicate registration protection, and participant portal flow', async () => {
+    const syntheticGoogleVerifier: GoogleTokenVerifier = {
+      async verifyIdToken(idToken: string): Promise<VerifiedGoogleIdentity> {
+        return {
+          sub: `final-sub-${idToken}`,
+          email: `${idToken.replace(/[^a-z0-9]/gi, '')}@example.test`,
+          name: `Participant ${idToken}`,
+          emailVerified: true,
+        };
+      },
+    };
+
     // 1. Unconfigured Cloudinary returns honest 503 CLOUDINARY_UNCONFIGURED
     const envUnconfigured = makeEnv(mongoUri);
     const appUnconfigured = createApp(envUnconfigured, {
+      googleTokenVerifier: syntheticGoogleVerifier,
       turnstileVerifier: syntheticTurnstileVerifier,
     });
 
@@ -173,10 +185,22 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
       .expect(201);
     const accessCode2 = codeRes2.body.plainCode as string;
 
-    const creatorCsrf1 = await getCsrfToken(adminAgent);
-    const unconfSigRes = await adminAgent
+    const unconfAgent = request.agent(appUnconfigured);
+    const unconfCsrf = await getCsrfToken(unconfAgent);
+    await unconfAgent
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', unconfCsrf)
+      .send({ accessCode: accessCode1 })
+      .expect(200);
+    await unconfAgent
+      .post('/api/creators/auth/google')
+      .set('X-CSRF-Token', unconfCsrf)
+      .send({ idToken: 'unconf-creator-tok' })
+      .expect(200);
+
+    const unconfSigRes = await unconfAgent
       .post('/api/creators/upload-signature')
-      .set('X-CSRF-Token', creatorCsrf1)
+      .set('X-CSRF-Token', unconfCsrf)
       .send({ accessCode: accessCode1 });
     expect(unconfSigRes.status).toBe(503);
     expect(unconfSigRes.body.error.code).toBe('CLOUDINARY_UNCONFIGURED');
@@ -188,16 +212,35 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
       CLOUDINARY_API_SECRET: 'super-secret-cloudinary-key',
     });
     const appConfigured = createApp(envConfigured, {
+      googleTokenVerifier: syntheticGoogleVerifier,
       turnstileVerifier: syntheticTurnstileVerifier,
     });
     const creatorAgent = request.agent(appConfigured);
     const creatorCsrf = await getCsrfToken(creatorAgent);
 
-    const invalidCodeSig = await creatorAgent
+    // Unverified session cannot call upload-signature directly
+    const unverifiedSig = await creatorAgent
       .post('/api/creators/upload-signature')
       .set('X-CSRF-Token', creatorCsrf)
+      .send({});
+    expect(unverifiedSig.status).toBe(403);
+
+    const invalidCodeCheck = await creatorAgent
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', creatorCsrf)
       .send({ accessCode: 'INVALID-CODE-9999' });
-    expect(invalidCodeSig.status).toBe(404);
+    expect(invalidCodeCheck.status).toBe(404);
+
+    await creatorAgent
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({ accessCode: accessCode1 })
+      .expect(200);
+    await creatorAgent
+      .post('/api/creators/auth/google')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({ idToken: 'conf-creator-1' })
+      .expect(200);
 
     const validSig = await creatorAgent
       .post('/api/creators/upload-signature')
@@ -246,6 +289,17 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
     expect(registerRes.body.registration.slug).toBeUndefined();
 
     // Duplicate registration with same email (case-insensitive) fails 409 WITHOUT burning accessCode2
+    await creatorAgent
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({ accessCode: accessCode2 })
+      .expect(200);
+    await creatorAgent
+      .post('/api/creators/auth/google')
+      .set('X-CSRF-Token', creatorCsrf)
+      .send({ idToken: 'conf-creator-2' })
+      .expect(200);
+
     const dupRegRes = await creatorAgent
       .post('/api/creators/register')
       .set('X-CSRF-Token', creatorCsrf)
@@ -283,6 +337,12 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
         sub: 'google-sub-final-voter-2',
         email: '=SUM(1,1)@example.test', // formula injection test in CSV export
         name: '=HYPERLINK("http://x","Evil")',
+        emailVerified: true,
+      },
+      'token-creator-meera': {
+        sub: 'google-sub-creator-meera',
+        email: 'meera@example.test',
+        name: 'Meera Dev',
         emailVerified: true,
       },
     };
@@ -367,6 +427,16 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
 
     const regAgent = request.agent(app);
     const regCsrf = await getCsrfToken(regAgent);
+    await regAgent
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', regCsrf)
+      .send({ accessCode: meeraCode })
+      .expect(200);
+    await regAgent
+      .post('/api/creators/auth/google')
+      .set('X-CSRF-Token', regCsrf)
+      .send({ idToken: 'token-creator-meera' })
+      .expect(200);
     const regRes = await regAgent
       .post('/api/creators/register')
       .set('X-CSRF-Token', regCsrf)
