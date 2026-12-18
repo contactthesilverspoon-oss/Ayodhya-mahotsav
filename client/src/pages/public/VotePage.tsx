@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
+import { LogoShowcase } from '../../components/public/LogoShowcase';
 import { clientEnv } from '../../config/env';
+import { MAIN_EVENT_BRAND } from '../../constants/communityLogos';
 import {
   apiClient,
   formatIstDateTime,
@@ -170,6 +172,12 @@ export function VotePage() {
   useEffect(() => {
     void loadInitialData();
   }, [loadInitialData]);
+
+  useEffect(() => {
+    document.title = participant
+      ? `${participant.fullName} — ${MAIN_EVENT_BRAND.name}`
+      : `${MAIN_EVENT_BRAND.name} — Official Vote`;
+  }, [participant]);
 
   // Mount Google Identity Services button when signed out & voting is active.
   useEffect(() => {
@@ -464,17 +472,20 @@ export function VotePage() {
 
   return (
     <div className="min-h-screen bg-[#FAF6EE] px-3 py-8 text-[#1F1A17] sm:px-4 sm:py-14">
-      <div className="mx-auto w-full max-w-lg">
-        <header className="mb-8 text-center">
-          <div className="inline-flex items-center gap-2.5">
-            <span
-              aria-hidden="true"
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#C58B2A]/60 bg-[#1F1A17] font-serif text-base font-bold text-[#FAF6EE]"
-            >
-              अ
-            </span>
-            <span className="font-display text-2xl font-bold text-[#1F1A17]">
-              {eventState?.eventName ?? clientEnv.eventName}
+      <div className="mx-auto w-full max-w-4xl">
+        <header className="mx-auto mb-6 max-w-lg text-center">
+          <div className="inline-flex items-center justify-center gap-3">
+            <img
+              src={MAIN_EVENT_BRAND.logoSrc}
+              alt={MAIN_EVENT_BRAND.name}
+              width={MAIN_EVENT_BRAND.width}
+              height={MAIN_EVENT_BRAND.height}
+              loading="eager"
+              decoding="async"
+              className="h-14 w-14 shrink-0 object-contain sm:h-16 sm:w-16"
+            />
+            <span className="font-display text-2xl font-bold tracking-tight text-[#1F1A17] sm:text-3xl">
+              {MAIN_EVENT_BRAND.name}
             </span>
           </div>
           <p className="mt-1.5 text-xs font-semibold uppercase tracking-[0.18em] text-[#B4431F]">
@@ -482,6 +493,9 @@ export function VotePage() {
           </p>
         </header>
 
+        <LogoShowcase />
+
+        <div className="mx-auto w-full max-w-lg">
         {loadingProfile ? (
           <div className="animate-pulse rounded-2xl border border-[#E5D8C0] bg-white p-8 text-center">
             <div className="mx-auto h-28 w-28 rounded-full bg-[#F3ECDE]" />
@@ -972,6 +986,7 @@ export function VotePage() {
             </div>
           </article>
         )}
+        </div>
       </div>
     </div>
   );

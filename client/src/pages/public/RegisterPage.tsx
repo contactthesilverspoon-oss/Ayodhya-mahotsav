@@ -7,8 +7,10 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from 'react';
+import { LogoShowcase } from '../../components/public/LogoShowcase';
 import { clientEnv } from '../../config/env';
 import { AWARD_CATEGORIES, type AwardCategory } from '../../constants/awards';
+import { MAIN_EVENT_BRAND } from '../../constants/communityLogos';
 import {
   apiClient,
   getApiErrorCode,
@@ -568,6 +570,10 @@ export function RegisterPage() {
     }
   };
 
+  useEffect(() => {
+    document.title = `${MAIN_EVENT_BRAND.name} — Participant Registration`;
+  }, []);
+
   const turnstileRequired = Boolean(clientEnv.turnstileSiteKey);
   const currentStep = submittedRecord
     ? 4
@@ -579,17 +585,20 @@ export function RegisterPage() {
 
   return (
     <div className="min-h-screen bg-[#FAF6EE] px-3 py-8 text-[#1F1A17] sm:px-4 sm:py-14">
-      <div className="mx-auto w-full max-w-xl">
-        <header className="mb-8 text-center">
-          <div className="inline-flex items-center gap-2.5">
-            <span
-              aria-hidden="true"
-              className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#C58B2A]/60 bg-[#1F1A17] font-serif text-lg font-bold text-[#FAF6EE]"
-            >
-              अ
-            </span>
-            <span className="font-display text-2xl font-bold text-[#1F1A17] sm:text-3xl">
-              {clientEnv.eventName}
+      <div className="mx-auto w-full max-w-4xl">
+        <header className="mx-auto mb-6 max-w-xl text-center">
+          <div className="inline-flex items-center justify-center gap-3">
+            <img
+              src={MAIN_EVENT_BRAND.logoSrc}
+              alt={MAIN_EVENT_BRAND.name}
+              width={MAIN_EVENT_BRAND.width}
+              height={MAIN_EVENT_BRAND.height}
+              loading="eager"
+              decoding="async"
+              className="h-14 w-14 shrink-0 object-contain sm:h-16 sm:w-16"
+            />
+            <span className="font-display text-2xl font-bold tracking-tight text-[#1F1A17] sm:text-3xl">
+              {MAIN_EVENT_BRAND.name}
             </span>
           </div>
           <p className="mt-2 text-xs font-semibold uppercase tracking-[0.18em] text-[#B4431F]">
@@ -628,6 +637,9 @@ export function RegisterPage() {
           ) : null}
         </header>
 
+        <LogoShowcase />
+
+        <div className="mx-auto w-full max-w-xl">
         {submittedRecord ? (
           <section className="rounded-2xl border border-emerald-300 bg-white p-5 shadow-xs sm:p-8">
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-800">
@@ -1057,6 +1069,7 @@ export function RegisterPage() {
             </form>
           </section>
         )}
+        </div>
       </div>
     </div>
   );
