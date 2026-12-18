@@ -42,6 +42,8 @@ export function createAuthRouter(
   const authLimiter = createAuthRateLimiter();
 
   router.get('/csrf', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
     const csrfToken = issueCsrfToken(res, env);
     res.json({ ok: true, csrfToken });
   });
@@ -75,7 +77,7 @@ export function createAuthRouter(
     res.clearCookie(STAFF_COOKIE_NAME, {
       httpOnly: true,
       secure: env.isProduction,
-      sameSite: env.isProduction ? 'none' : 'lax',
+      sameSite: 'lax',
       path: '/',
     });
     res.json({ ok: true });
@@ -201,7 +203,7 @@ export function createAuthRouter(
     res.clearCookie(VOTER_COOKIE_NAME, {
       httpOnly: true,
       secure: env.isProduction,
-      sameSite: env.isProduction ? 'none' : 'lax',
+      sameSite: 'lax',
       path: '/',
     });
     res.json({ ok: true });

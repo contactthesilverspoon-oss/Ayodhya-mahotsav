@@ -30,7 +30,7 @@ export function getInstallCookieOptions(isProduction: boolean) {
   return {
     httpOnly: true,
     secure: isProduction,
-    sameSite: (isProduction ? 'none' : 'lax') as 'none' | 'lax',
+    sameSite: 'lax' as const,
     path: '/',
     maxAge: 365 * 24 * 60 * 60 * 1000,
   };

@@ -555,4 +555,246 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
       await new Promise<void>((resolve) => mockS3Server.close(() => resolve()));
     }
   }, 30_000);
+
+  it('issues first-party SameSite=Lax; Secure cookies, enforces no-store on /auth/csrf, and completes first-party CSRF + session flows in production mode', async () => {
+    await Admin.create({
+      email: 'owner@ayodhya.test',
+      passwordHash: await hashPassword('OwnerSecret#2026'),
+      name: 'Owner',
+      role: 'admin',
+      isActive: true,
+    });
+
+    const prodEnv = buildTestEnv(mongoUri, {
+      NODE_ENV: 'production',
+      CLIENT_ORIGIN: 'https://ayodhya-mahotsav.netlify.app',
+      GOOGLE_CLIENT_ID: 'test-google-client-id.apps.googleusercontent.com',
+      TURNSTILE_SECRET_KEY: 'test-turnstile-secret-min-length',
+      CLOUDINARY_CLOUD_NAME: 'testcloud',
+      CLOUDINARY_API_KEY: '123456',
+      CLOUDINARY_API_SECRET: 'cloud-secret',
+    });
+
+    const app = createApp(prodEnv, {
+      googleTokenVerifier: {
+        async verifyIdToken(): Promise<VerifiedGoogleIdentity> {
+          return {
+            sub: 'prod-cookie-sub-001',
+            email: 'voter-prod@example.test',
+            name: 'Prod Cookie Voter',
+            emailVerified: true,
+          };
+        },
+      } satisfies GoogleTokenVerifier,
+      turnstileVerifier: { verify: async () => true },
+    });
+
+    const csrfRes = await request(app)
+      .get('/api/auth/csrf')
+      .set('Origin', 'https://ayodhya-mahotsav.netlify.app');
+    expect(csrfRes.status).toBe(200);
+    expect(csrfRes.headers['cache-control']).toBe(
+      'no-store, no-cache, must-revalidate'
+    );
+    expect(csrfRes.headers['pragma']).toBe('no-cache');
+    expect(csrfRes.headers['access-control-allow-origin']).toBe(
+      'https://ayodhya-mahotsav.netlify.app'
+    );
+    expect(csrfRes.headers['access-control-allow-credentials']).toBe('true');
+
+    const csrfSetCookies = (csrfRes.headers['set-cookie'] ?? []) as string[];
+    const csrfCookie = csrfSetCookies.find((c) => c.startsWith('am_csrf_secret='));
+    expect(csrfCookie).toBeDefined();
+    expect(csrfCookie).toContain('HttpOnly');
+    expect(csrfCookie).toContain('Secure');
+    expect(csrfCookie).toContain('SameSite=Lax');
+    expect(csrfCookie).toContain('Path=/');
+    expect(csrfCookie).not.toContain('Domain=');
+
+    const csrfCookiePair = csrfCookie!.split(';')[0]!;
+    const csrfToken = csrfRes.body.csrfToken as string;
+
+    // Without CSRF cookie, validate-code fails with CSRF_TOKEN_MISSING
+    const noCookieRes = await request(app)
+      .post('/api/creators/validate-code')
+      .set('X-CSRF-Token', csrfToken)
+      .send({ accessCode: 'MISSING-001' });
+    expect(noCookieRes.status).toBe(403);
+    expect(noCookieRes.body.error.code).toBe('CSRF_TOKEN_MISSING');
+
+    // With first-party cookie + X-CSRF-Token, request passes CSRF validation cleanly
+    const withCookieInvalidCode = await request(app)
+      .post('/api/creators/validate-code')
+      .set('Cookie', csrfCookiePair)
+      .set('X-CSRF-Token', csrfToken)
+      .send({ accessCode: 'NON-EXISTENT-001' });
+    expect(withCookieInvalidCode.status).toBe(404);
+    expect(withCookieInvalidCode.body.error.code).toBe('INVALID_ACCESS_CODE');
+
+    // Staff login sets SameSite=Lax; Secure am_staff_session, persists across reload (/staff/me), and clears cleanly
+    const loginRes = await request(app)
+      .post('/api/auth/staff/login')
+      .set('Cookie', csrfCookiePair)
+      .set('X-CSRF-Token', csrfToken)
+      .send({ email: 'owner@ayodhya.test', password: 'OwnerSecret#2026' });
+    expect(loginRes.status).toBe(200);
+
+    const staffCookies = (loginRes.headers['set-cookie'] ?? []) as string[];
+    const staffCookie = staffCookies.find((c) => c.startsWith('am_staff_session='));
+    expect(staffCookie).toBeDefined();
+    expect(staffCookie).toContain('HttpOnly');
+    expect(staffCookie).toContain('Secure');
+    expect(staffCookie).toContain('SameSite=Lax');
+    expect(staffCookie).toContain('Path=/');
+    expect(staffCookie).not.toContain('Domain=');
+
+    const staffCookiePair = staffCookie!.split(';')[0]!;
+    const meStaffRes = await request(app)
+      .get('/api/auth/staff/me')
+      .set('Cookie', staffCookiePair);
+    expect(meStaffRes.status).toBe(200);
+    expect(meStaffRes.body.user.email).toBe('owner@ayodhya.test');
+
+    // Valid generated code passes CSRF and validate-code
+    const codeRes = await request(app)
+      .post('/api/staff/codes')
+      .set('Cookie', `${csrfCookiePair}; ${staffCookiePair}`)
+      .set('X-CSRF-Token', csrfToken)
+      .send({ label: 'Option A Code Test', expiresInHours: 24 });
+    expect(codeRes.status).toBe(201);
+
+    const validCodeRes = await request(app)
+      .post('/api/creators/validate-code')
+      .set('Cookie', csrfCookiePair)
+      .set('X-CSRF-Token', csrfToken)
+      .send({ accessCode: codeRes.body.plainCode });
+    expect(validCodeRes.status).toBe(200);
+    expect(validCodeRes.body.ok).toBe(true);
+
+    const staffLogoutRes = await request(app)
+      .post('/api/auth/staff/logout')
+      .set('Cookie', `${csrfCookiePair}; ${staffCookiePair}`)
+      .set('X-CSRF-Token', csrfToken);
+    expect(staffLogoutRes.status).toBe(200);
+    const staffClearCookie = ((staffLogoutRes.headers['set-cookie'] ?? []) as string[]).find(
+      (c) => c.startsWith('am_staff_session=')
+    );
+    expect(staffClearCookie).toContain('SameSite=Lax');
+    expect(staffClearCookie).toContain('Secure');
+
+    // Voter login sets SameSite=Lax; Secure am_voter_session, persists across reload (/voter/me), and clears cleanly
+    const voterLoginRes = await request(app)
+      .post('/api/auth/google/verify')
+      .set('Cookie', csrfCookiePair)
+      .set('X-CSRF-Token', csrfToken)
+      .send({ idToken: 'fake-google-id-token' });
+    expect(voterLoginRes.status).toBe(200);
+
+    const voterCookies = (voterLoginRes.headers['set-cookie'] ?? []) as string[];
+    const voterCookie = voterCookies.find((c) => c.startsWith('am_voter_session='));
+    expect(voterCookie).toBeDefined();
+    expect(voterCookie).toContain('HttpOnly');
+    expect(voterCookie).toContain('Secure');
+    expect(voterCookie).toContain('SameSite=Lax');
+    expect(voterCookie).toContain('Path=/');
+    expect(voterCookie).not.toContain('Domain=');
+
+    const voterCookiePair = voterCookie!.split(';')[0]!;
+    const meVoterRes = await request(app)
+      .get('/api/auth/voter/me')
+      .set('Cookie', voterCookiePair);
+    expect(meVoterRes.status).toBe(200);
+    expect(meVoterRes.body.ok).toBe(true);
+    expect(meVoterRes.body.voter.email).toBe('voter-prod@example.test');
+
+    const voterLogoutRes = await request(app)
+      .post('/api/auth/voter/logout')
+      .set('Cookie', `${csrfCookiePair}; ${voterCookiePair}`)
+      .set('X-CSRF-Token', csrfToken);
+    expect(voterLogoutRes.status).toBe(200);
+    const voterClearCookie = ((voterLogoutRes.headers['set-cookie'] ?? []) as string[]).find(
+      (c) => c.startsWith('am_voter_session=')
+    );
+    expect(voterClearCookie).toContain('SameSite=Lax');
+    expect(voterClearCookie).toContain('Secure');
+
+    // Device install cookie uses SameSite=Lax; Secure without Domain
+    const devCtxRes = await request(app).get('/api/voter/device-context');
+    expect(devCtxRes.status).toBe(200);
+    const installCookie = ((devCtxRes.headers['set-cookie'] ?? []) as string[]).find((c) =>
+      c.startsWith('am_install_id=')
+    );
+    expect(installCookie).toBeDefined();
+    expect(installCookie).toContain('HttpOnly');
+    expect(installCookie).toContain('Secure');
+    expect(installCookie).toContain('SameSite=Lax');
+    expect(installCookie).toContain('Path=/');
+    expect(installCookie).not.toContain('Domain=');
+  }, 20_000);
+
+  it('ignores spoofed left-chain X-Forwarded-For and X-Nf-Client-Connection-Ip headers when trustProxy=1', async () => {
+    await Admin.create({
+      email: 'ipcheck@ayodhya.test',
+      passwordHash: await hashPassword('OwnerSecret#2026'),
+      name: 'IP Check',
+      role: 'admin',
+      isActive: true,
+    });
+
+    const env = buildTestEnv(mongoUri, { TRUST_PROXY: '1' });
+    const app = createApp(env, {
+      googleTokenVerifier: {
+        async verifyIdToken(): Promise<VerifiedGoogleIdentity> {
+          return {
+            sub: 'noop',
+            email: 'noop@example.test',
+            name: 'Noop',
+            emailVerified: true,
+          };
+        },
+      } satisfies GoogleTokenVerifier,
+      turnstileVerifier: { verify: async () => true },
+    });
+
+    expect(app.get('trust proxy')).toBe(1);
+
+    const agent1 = request.agent(app);
+    const csrf1 = await getCsrf(agent1);
+    await agent1
+      .post('/api/auth/staff/login')
+      .set('X-CSRF-Token', csrf1)
+      .set('X-Forwarded-For', '198.51.100.10, 203.0.113.7')
+      .set('X-Nf-Client-Connection-Ip', '198.51.100.50')
+      .send({ email: 'ipcheck@ayodhya.test', password: 'OwnerSecret#2026' })
+      .expect(200);
+
+    const agent2 = request.agent(app);
+    const csrf2 = await getCsrf(agent2);
+    await agent2
+      .post('/api/auth/staff/login')
+      .set('X-CSRF-Token', csrf2)
+      .set('X-Forwarded-For', '198.51.100.99, 203.0.113.7')
+      .set('X-Nf-Client-Connection-Ip', '198.51.100.51')
+      .send({ email: 'ipcheck@ayodhya.test', password: 'OwnerSecret#2026' })
+      .expect(200);
+
+    const agent3 = request.agent(app);
+    const csrf3 = await getCsrf(agent3);
+    await agent3
+      .post('/api/auth/staff/login')
+      .set('X-CSRF-Token', csrf3)
+      .set('X-Forwarded-For', '198.51.100.10, 203.0.113.8')
+      .set('X-Nf-Client-Connection-Ip', '198.51.100.50')
+      .send({ email: 'ipcheck@ayodhya.test', password: 'OwnerSecret#2026' })
+      .expect(200);
+
+    const logs = await AuditLog.find({ action: 'ADMIN_LOGIN_SUCCESS' })
+      .sort({ createdAt: 1 })
+      .lean();
+    expect(logs).toHaveLength(3);
+    // First two share the trusted rightmost proxy hop (203.0.113.7) despite spoofed headers
+    expect(logs[0]!.ipHash).toBe(logs[1]!.ipHash);
+    // Third differs because rightmost proxy hop changed (203.0.113.8)
+    expect(logs[2]!.ipHash).not.toBe(logs[0]!.ipHash);
+  }, 20_000);
 });

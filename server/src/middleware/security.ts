@@ -132,7 +132,7 @@ export function issueCsrfToken(res: Response, env: AppEnv): string {
   res.cookie(CSRF_COOKIE_NAME, signedToken, {
     httpOnly: true,
     secure: env.isProduction,
-    sameSite: env.isProduction ? 'none' : 'lax',
+    sameSite: 'lax',
     path: '/',
     maxAge: 12 * 60 * 60 * 1000,
   });

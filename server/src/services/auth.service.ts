@@ -32,7 +32,7 @@ export function getAuthCookieOptions(isProduction: boolean, maxAgeMs: number) {
   return {
     httpOnly: true,
     secure: isProduction,
-    sameSite: (isProduction ? 'none' : 'lax') as 'none' | 'lax',
+    sameSite: 'lax' as const,
     path: '/',
     maxAge: maxAgeMs,
   };

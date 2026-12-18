@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  apiClient,
+  clearCachedCsrfToken,
   formatIstDateTime,
   getApiErrorCode,
   getApiErrorMessage,
@@ -35,5 +37,69 @@ describe('Stage 3 Client API & Formatting Helpers', () => {
     );
     expect(getApiErrorMessage(new Error('Network timeout'))).toBe('Network timeout');
     expect(getApiErrorMessage('unknown', 'Fallback msg')).toBe('Fallback msg');
+  });
+
+  it('configures withCredentials=true and returns safe cookie guidance if CSRF fails after retry', async () => {
+    expect(apiClient.defaults.withCredentials).toBe(true);
+    clearCachedCsrfToken();
+
+    const originalAdapter = apiClient.defaults.adapter;
+    const seenHeaders: string[] = [];
+    let csrfCalls = 0;
+
+    apiClient.defaults.adapter = async (config) => {
+      if (config.url === '/auth/csrf') {
+        csrfCalls += 1;
+        return {
+          data: { ok: true, csrfToken: `tok-${csrfCalls}` },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        };
+      }
+
+      seenHeaders.push(String(config.headers?.get?.('X-CSRF-Token') ?? ''));
+      const errResponse = {
+        data: {
+          ok: false,
+          error: {
+            code: 'CSRF_TOKEN_MISSING',
+            message: 'Missing CSRF verification token.',
+          },
+        },
+        status: 403,
+        statusText: 'Forbidden',
+        headers: {},
+        config,
+      };
+      const error = Object.assign(new Error('Request failed with status code 403'), {
+        isAxiosError: true,
+        config,
+        response: errResponse,
+      });
+      throw error;
+    };
+
+    try {
+      await expect(
+        apiClient.post('/creators/validate-code', { accessCode: 'TEST-123' })
+      ).rejects.toMatchObject({
+        response: {
+          status: 403,
+          data: {
+            error: {
+              code: 'CSRF_TOKEN_MISSING',
+              message: expect.stringContaining('Security verification cookie'),
+            },
+          },
+        },
+      });
+      expect(csrfCalls).toBe(2);
+      expect(seenHeaders).toEqual(['tok-1', 'tok-2']);
+    } finally {
+      clearCachedCsrfToken();
+      apiClient.defaults.adapter = originalAdapter;
+    }
   });
 });

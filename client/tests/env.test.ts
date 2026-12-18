@@ -7,10 +7,11 @@ describe('Client environment helpers', () => {
     expect(normalizeApiBaseUrl('   ')).toBe('http://localhost:5000/api');
   });
 
-  it('strips trailing slashes from configured API URL', () => {
+  it('strips trailing slashes from configured API URL including relative proxy paths', () => {
     expect(normalizeApiBaseUrl('https://api.example.com/api///')).toBe(
       'https://api.example.com/api'
     );
+    expect(normalizeApiBaseUrl('/api///')).toBe('/api');
   });
 
   it('exposes safe public integration keys and event defaults on clientEnv', () => {

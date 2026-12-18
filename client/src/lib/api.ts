@@ -67,6 +67,20 @@ apiClient.interceptors.response.use(
       return apiClient.request(originalRequest);
     }
 
+    if (
+      error.response?.status === 403 &&
+      (errCode === 'CSRF_TOKEN_MISSING' || errCode === 'CSRF_TOKEN_INVALID') &&
+      originalRequest._csrfRetried
+    ) {
+      const payload = error.response.data as
+        | { error?: { code?: string; message?: string } }
+        | undefined;
+      if (payload?.error) {
+        payload.error.message =
+          'Security verification cookie could not be confirmed by your browser. Please ensure cookies are allowed for this site, refresh the page, and try again.';
+      }
+    }
+
     return Promise.reject(error);
   }
 );
