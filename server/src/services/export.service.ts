@@ -21,16 +21,22 @@ import { Mediator } from '../models/Mediator.js';
 import { RegistrationAccessCode } from '../models/RegistrationAccessCode.js';
 import { Vote } from '../models/Vote.js';
 import { VoterIdentity } from '../models/VoterIdentity.js';
+import { VoterProfile } from '../models/VoterProfile.js';
 import {
   createArchiveStorageDriver,
   type ArchiveStorageDriver,
 } from './archiveStorage.service.js';
 import { recordAuditLog } from './audit.service.js';
 import { getAuthoritativeAwardLeaderboard } from './leaderboard.service.js';
+import {
+  decryptVoterProfileDoc,
+  type DecryptedVoterProfile,
+} from './voterProfile.service.js';
 
 export type ExportDataset =
   | 'participants'
   | 'voters'
+  | 'voter_profiles'
   | 'votes'
   | 'mediators'
   | 'codes'
@@ -70,7 +76,8 @@ interface DatasetSpec {
 
 function getDatasetSpec(
   dataset: Exclude<ExportDataset, 'complete_report'>,
-  includeDeleted = false
+  includeDeleted = false,
+  env?: AppEnv
 ): DatasetSpec {
   const activeFilter = includeDeleted ? {} : { deletedAt: null };
 
@@ -155,6 +162,69 @@ function getDatasetSpec(
         },
       };
 
+    case 'voter_profiles':
+      return {
+        sheetName: 'VoterProfiles',
+        headers: [
+          'Voter Profile ID',
+          'Full Name',
+          'Verified Email',
+          'Age',
+          'Phone',
+          'Full Residential Address',
+          'Country Code',
+          'Geo Decision',
+          'Anonymizer Check',
+          'Geo Checked At',
+          'Submitted At',
+          'Has Voted',
+          'Vote Review Status',
+        ],
+        streamRows: async (onRow) => {
+          if (!env) {
+            return 0;
+          }
+          const voteStatusBySub = new Map<string, string>();
+          const voteCursor = Vote.find({})
+            .select('googleSubHash reviewStatus deletedAt')
+            .lean()
+            .cursor({ batchSize: 500 });
+          for await (const v of voteCursor) {
+            voteStatusBySub.set(
+              v.googleSubHash,
+              v.deletedAt ? 'archived' : (v.reviewStatus ?? 'approved')
+            );
+          }
+
+          let count = 0;
+          const cursor = VoterProfile.find({})
+            .sort({ _id: 1 })
+            .lean()
+            .cursor({ batchSize: 500 });
+          for await (const doc of cursor) {
+            count += 1;
+            const p = decryptVoterProfileDoc(env, doc);
+            const voteReview = voteStatusBySub.get(p.googleSubHash);
+            await onRow([
+              p.id,
+              p.fullName,
+              p.verifiedEmail,
+              p.age,
+              p.phone,
+              p.residentialAddress,
+              p.geoCountryCode ?? '',
+              p.geoDecision ?? '',
+              p.anonymizerDecision ?? '',
+              p.geoCheckedAt ?? '',
+              p.submittedAt,
+              Boolean(voteReview),
+              voteReview ?? 'not_voted',
+            ]);
+          }
+          return count;
+        },
+      };
+
     case 'votes':
       return {
         sheetName: 'Votes',
@@ -163,6 +233,9 @@ function getDatasetSpec(
           'Voter Identity ID',
           'Voter Name',
           'Voter Email',
+          'Voter Age',
+          'Voter Phone',
+          'Voter Residential Address',
           'Participant ID',
           'Participant Name',
           'Award Category',
@@ -172,6 +245,10 @@ function getDatasetSpec(
           'IP Distinct (24h)',
           'IP Distinct (Lifetime)',
           'Install Distinct (24h)',
+          'Country Code',
+          'Geo Decision',
+          'Anonymizer Check',
+          'Geo Checked At',
           'Risk Signals',
           'Reviewed At',
           'Export Batch ID',
@@ -191,6 +268,21 @@ function getDatasetSpec(
             );
           }
 
+          const profileBySub = new Map<string, DecryptedVoterProfile>();
+          if (env) {
+            const pCursor = VoterProfile.find({})
+              .lean()
+              .cursor({ batchSize: 500 });
+            for await (const pDoc of pCursor) {
+              try {
+                const decrypted = decryptVoterProfileDoc(env, pDoc);
+                profileBySub.set(decrypted.googleSubHash, decrypted);
+              } catch {
+                // Skip unreadable record gracefully
+              }
+            }
+          }
+
           let count = 0;
           const cursor = Vote.find(activeFilter)
             .sort({ _id: 1 })
@@ -198,11 +290,15 @@ function getDatasetSpec(
             .cursor({ batchSize: 500 });
           for await (const doc of cursor) {
             count += 1;
+            const profile = profileBySub.get(doc.googleSubHash);
             await onRow([
               doc._id.toString(),
               doc.voterIdentityId.toString(),
-              doc.voterName,
-              doc.voterEmail,
+              profile?.fullName ?? doc.voterName,
+              profile?.verifiedEmail ?? doc.voterEmail,
+              profile?.age ?? '',
+              profile?.phone ?? '',
+              profile?.residentialAddress ?? '',
               doc.influencerId.toString(),
               doc.influencerNameSnapshot,
               categoryMap.get(doc.influencerId.toString()) ?? 'Unassigned',
@@ -212,6 +308,10 @@ function getDatasetSpec(
               doc.ipDistinctAccounts24h ?? 1,
               doc.ipDistinctAccountsLifetime ?? 1,
               doc.installDistinctAccounts24h ?? 1,
+              doc.geoCountryCode ?? '',
+              doc.geoDecision ?? '',
+              doc.anonymizerDecision ?? '',
+              doc.geoCheckedAt ?? '',
               Array.isArray(doc.riskSignals) ? doc.riskSignals.join(' | ') : '',
               doc.reviewedAt ?? '',
               doc.exportBatchId ? doc.exportBatchId.toString() : '',
@@ -351,6 +451,10 @@ function getDatasetSpec(
           'IP Distinct (24h)',
           'IP Distinct (Lifetime)',
           'Install Distinct (24h)',
+          'Country Code',
+          'Geo Decision',
+          'Anonymizer Check',
+          'Geo Checked At',
           'Signals',
           'Participant ID',
           'Created At',
@@ -373,6 +477,10 @@ function getDatasetSpec(
               doc.ipDistinctAccounts24h ?? 1,
               doc.ipDistinctAccountsLifetime ?? 1,
               doc.installDistinctAccounts24h ?? 1,
+              doc.geoCountryCode ?? '',
+              doc.geoDecision ?? '',
+              doc.anonymizerDecision ?? '',
+              doc.geoCheckedAt ?? '',
               doc.riskSignals.join(' | '),
               doc.influencerId ? doc.influencerId.toString() : '',
               doc.createdAt,
@@ -526,21 +634,23 @@ export async function streamDirectDatasetExport(params: {
   adminId: string;
   ipHash: string | null;
   res: Response;
+  env?: AppEnv;
 }): Promise<void> {
-  const { dataset, format, includeDeleted, adminId, ipHash, res } = params;
+  const { dataset, format, includeDeleted, adminId, ipHash, res, env } = params;
   const specs: DatasetSpec[] =
     dataset === 'complete_report'
       ? [
-          getDatasetSpec('participants', includeDeleted),
-          getDatasetSpec('leaderboard', includeDeleted),
-          getDatasetSpec('votes', includeDeleted),
-          getDatasetSpec('voters', includeDeleted),
-          getDatasetSpec('mediators', includeDeleted),
-          getDatasetSpec('codes', includeDeleted),
-          getDatasetSpec('audit_logs', includeDeleted),
-          getDatasetSpec('device_risks', includeDeleted),
+          getDatasetSpec('participants', includeDeleted, env),
+          getDatasetSpec('leaderboard', includeDeleted, env),
+          getDatasetSpec('voter_profiles', includeDeleted, env),
+          getDatasetSpec('votes', includeDeleted, env),
+          getDatasetSpec('voters', includeDeleted, env),
+          getDatasetSpec('mediators', includeDeleted, env),
+          getDatasetSpec('codes', includeDeleted, env),
+          getDatasetSpec('audit_logs', includeDeleted, env),
+          getDatasetSpec('device_risks', includeDeleted, env),
         ]
-      : [getDatasetSpec(dataset, includeDeleted)];
+      : [getDatasetSpec(dataset, includeDeleted, env)];
 
   const timestampTag = new Date().toISOString().replace(/[:.]/g, '-');
   const filename = `ayodhya-${dataset}-${timestampTag}.${format}`;

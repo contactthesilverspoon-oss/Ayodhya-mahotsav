@@ -2,9 +2,12 @@ import mongoose, { Schema, type Document, type Types } from 'mongoose';
 
 export type VoteReviewStatus = 'approved' | 'pending_review' | 'rejected';
 export type VoteRiskLevel = 'normal' | 'suspicious' | 'high_risk' | 'critical';
+export type VoteGeoDecision = 'allowed_in' | 'blocked_non_in' | 'blocked_unverified';
+export type VoteAnonymizerDecision = 'clear' | 'detected' | 'unavailable';
 
 export interface IVote extends Document {
   voterIdentityId: Types.ObjectId;
+  voterProfileId: Types.ObjectId | null;
   googleSubHash: string;
   voterName: string;
   voterEmail: string;
@@ -19,6 +22,10 @@ export interface IVote extends Document {
   ipDistinctAccounts24h: number;
   ipDistinctAccountsLifetime: number;
   installDistinctAccounts24h: number;
+  geoCountryCode: string | null;
+  geoDecision: VoteGeoDecision | null;
+  anonymizerDecision: VoteAnonymizerDecision | null;
+  geoCheckedAt: Date | null;
   reviewStatus: VoteReviewStatus;
   reviewedByAdminId: Types.ObjectId | null;
   reviewedAt: Date | null;
@@ -40,6 +47,11 @@ const voteSchema = new Schema<IVote>(
       ref: 'VoterIdentity',
       required: true,
       unique: true,
+    },
+    voterProfileId: {
+      type: Schema.Types.ObjectId,
+      ref: 'VoterProfile',
+      default: null,
     },
     googleSubHash: {
       type: String,
@@ -119,6 +131,27 @@ const voteSchema = new Schema<IVote>(
       min: 1,
       required: true,
     },
+    geoCountryCode: {
+      type: String,
+      default: null,
+      trim: true,
+      uppercase: true,
+      maxlength: 8,
+    },
+    geoDecision: {
+      type: String,
+      enum: ['allowed_in', 'blocked_non_in', 'blocked_unverified'],
+      default: null,
+    },
+    anonymizerDecision: {
+      type: String,
+      enum: ['clear', 'detected', 'unavailable'],
+      default: null,
+    },
+    geoCheckedAt: {
+      type: Date,
+      default: null,
+    },
     reviewStatus: {
       type: String,
       enum: ['approved', 'pending_review', 'rejected'],
@@ -187,6 +220,8 @@ voteSchema.index({ ipHash: 1, deletedAt: 1, votedAt: -1 });
 voteSchema.index({ installIdHash: 1, deletedAt: 1, votedAt: -1 });
 voteSchema.index({ reviewStatus: 1, deletedAt: 1, votedAt: -1 });
 voteSchema.index({ riskLevel: 1, deletedAt: 1, votedAt: -1 });
+voteSchema.index({ geoDecision: 1, deletedAt: 1, votedAt: -1 });
+voteSchema.index({ anonymizerDecision: 1, deletedAt: 1, votedAt: -1 });
 voteSchema.index({ deletedAt: 1, reviewStatus: 1, influencerId: 1, votedAt: -1 });
 
 export const Vote = mongoose.model<IVote>('Vote', voteSchema);

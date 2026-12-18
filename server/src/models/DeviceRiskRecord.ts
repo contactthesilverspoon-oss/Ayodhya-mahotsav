@@ -1,5 +1,9 @@
 import mongoose, { Schema, type Document, type Types } from 'mongoose';
-import type { VoteRiskLevel } from './Vote.js';
+import type {
+  VoteAnonymizerDecision,
+  VoteGeoDecision,
+  VoteRiskLevel,
+} from './Vote.js';
 
 export type DeviceRiskReviewStatus =
   | 'not_required'
@@ -20,6 +24,10 @@ export interface IDeviceRiskRecord extends Document {
   ipDistinctAccounts24h: number;
   ipDistinctAccountsLifetime: number;
   installDistinctAccounts24h: number;
+  geoCountryCode: string | null;
+  geoDecision: VoteGeoDecision | null;
+  anonymizerDecision: VoteAnonymizerDecision | null;
+  geoCheckedAt: Date | null;
   voterIdentityId: Types.ObjectId | null;
   influencerId: Types.ObjectId | null;
   expiresAt: Date;
@@ -92,6 +100,27 @@ const deviceRiskRecordSchema = new Schema<IDeviceRiskRecord>(
       min: 1,
       required: true,
     },
+    geoCountryCode: {
+      type: String,
+      default: null,
+      trim: true,
+      uppercase: true,
+      maxlength: 8,
+    },
+    geoDecision: {
+      type: String,
+      enum: ['allowed_in', 'blocked_non_in', 'blocked_unverified'],
+      default: null,
+    },
+    anonymizerDecision: {
+      type: String,
+      enum: ['clear', 'detected', 'unavailable'],
+      default: null,
+    },
+    geoCheckedAt: {
+      type: Date,
+      default: null,
+    },
     voterIdentityId: {
       type: Schema.Types.ObjectId,
       ref: 'VoterIdentity',
@@ -121,6 +150,8 @@ deviceRiskRecordSchema.index({ installIdHash: 1, googleSubHash: 1, createdAt: -1
 deviceRiskRecordSchema.index({ action: 1, createdAt: -1 });
 deviceRiskRecordSchema.index({ riskLevel: 1, createdAt: -1 });
 deviceRiskRecordSchema.index({ reviewStatus: 1, createdAt: -1 });
+deviceRiskRecordSchema.index({ geoDecision: 1, createdAt: -1 });
+deviceRiskRecordSchema.index({ anonymizerDecision: 1, createdAt: -1 });
 deviceRiskRecordSchema.index({ riskScore: -1, createdAt: -1 });
 deviceRiskRecordSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 

@@ -1,0 +1,88 @@
+name: CI Verification
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend CI (Linux)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run frontend typecheck
+        run: npm run typecheck
+
+      - name: Run frontend unit tests
+        run: npm test
+
+      - name: Run frontend production build
+        env:
+          VITE_API_BASE_URL: /api
+          VITE_EVENT_NAME: Ayodhya Mahotsav
+          VITE_EVENT_DATES_PLACEHOLDER: 18 December 2026 - 6 January 2027 (IST)
+        run: npm run build
+
+      - name: Verify same-origin /api build output
+        run: |
+          test -f dist/index.html
+          if grep -rn "ayodhya-mahotsav\.onrender\.com" dist/assets/; then
+            echo "ERROR: Direct Render URL found inside built frontend assets"
+            exit 1
+          fi
+
+  backend:
+    name: Backend CI (Linux)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci
+
+      - name: Run backend typecheck
+        run: npm run typecheck
+
+      - name: Run backend tests
+        run: npm test
+
+      - name: Run backend production build
+        run: npm run build

@@ -110,6 +110,7 @@ export function createAuthRouter(
 
       const eligibility = await getVoterEligibilityStatus(env, identity.sub);
 
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
         ok: true,
         voter: {
@@ -118,6 +119,8 @@ export function createAuthRouter(
           hasVoted: eligibility.hasVoted,
           votedAt: eligibility.votedAt,
           voteReviewStatus: eligibility.voteReviewStatus,
+          hasProfile: eligibility.hasProfile,
+          profile: eligibility.profile,
         },
       });
     } catch (err) {
@@ -214,6 +217,7 @@ export function createAuthRouter(
     try {
       const voter = req.voter!;
       const eligibility = await getVoterEligibilityStatus(env, voter.sub);
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
         ok: true,
         voter: {
@@ -222,6 +226,8 @@ export function createAuthRouter(
           hasVoted: eligibility.hasVoted,
           votedAt: eligibility.votedAt,
           voteReviewStatus: eligibility.voteReviewStatus,
+          hasProfile: eligibility.hasProfile,
+          profile: eligibility.profile,
         },
       });
     } catch (err) {

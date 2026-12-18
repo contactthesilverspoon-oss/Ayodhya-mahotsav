@@ -7,12 +7,26 @@ import {
 } from '../constants/awards.js';
 import { requireVoterAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
-import { createVoteRateLimiter } from '../middleware/security.js';
+import {
+  createAuthRateLimiter,
+  createVoteRateLimiter,
+} from '../middleware/security.js';
 import { Influencer } from '../models/Influencer.js';
 import { resolveOrIssueInstallCookie } from '../services/deviceRisk.service.js';
 import { getEventStatusSnapshot } from '../services/event.service.js';
+import {
+  createAnonymizerDetector,
+  createGeoCountryVerifier,
+  evaluateVoterLocationAndPrivacy,
+  type AnonymizerDetector,
+  type GeoCountryVerifier,
+} from '../services/geoLocation.service.js';
 import type { TurnstileVerifier } from '../services/turnstile.service.js';
 import { submitVote } from '../services/vote.service.js';
+import {
+  getDecryptedVoterProfileBySub,
+  submitVoterProfile,
+} from '../services/voterProfile.service.js';
 
 const submitVoteSchema = z.object({
   influencerSlug: z.string().trim().min(2).max(80),
@@ -53,10 +67,13 @@ export function invalidatePublicInfluencerCache(slug?: string): void {
 
 export function createPublicAndVotingRouter(
   env: AppEnv,
-  turnstileVerifier: TurnstileVerifier
+  turnstileVerifier: TurnstileVerifier,
+  geoCountryVerifier: GeoCountryVerifier = createGeoCountryVerifier(env),
+  anonymizerDetector: AnonymizerDetector = createAnonymizerDetector(env)
 ): Router {
   const router = Router();
   const voteLimiter = createVoteRateLimiter(env);
+  const voterProfileLimiter = createAuthRateLimiter(env);
 
   // Single approved influencer lookup only (NO public influencer directory).
   router.get('/public/influencers/:slug', async (req, res, next) => {
@@ -131,11 +148,90 @@ export function createPublicAndVotingRouter(
     }
   });
 
-  router.get('/voter/device-context', (req, res) => {
-    resolveOrIssueInstallCookie(req, res, env);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true });
+  router.get('/voter/device-context', async (req, res, next) => {
+    try {
+      resolveOrIssueInstallCookie(req, res, env);
+      const geoEvaluation = await evaluateVoterLocationAndPrivacy({
+        rawIp: req.trustedClientIp || req.ip || 'unknown',
+        geoVerifier: geoCountryVerifier,
+        anonymizerDetector,
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        geo: {
+          votingAllowed: geoEvaluation.allowed,
+          code: geoEvaluation.errorCode,
+          message: geoEvaluation.voterMessage,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
   });
+
+  router.get(
+    '/voter/profile',
+    requireVoterAuth(env),
+    async (req, res, next) => {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const profile = await getDecryptedVoterProfileBySub(env, req.voter!.sub);
+        res.json({
+          ok: true,
+          hasProfile: Boolean(profile),
+          profile: profile
+            ? {
+                fullName: profile.fullName,
+                verifiedEmail: profile.verifiedEmail,
+                age: profile.age,
+                residentialAddress: profile.residentialAddress,
+                phone: profile.phone,
+                submittedAt: profile.submittedAt.toISOString(),
+              }
+            : null,
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    '/voter/profile',
+    voterProfileLimiter,
+    requireVoterAuth(env),
+    async (req, res, next) => {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        resolveOrIssueInstallCookie(req, res, env);
+
+        const profile = await submitVoterProfile({
+          env,
+          voter: req.voter!,
+          input: req.body,
+          remoteIp: req.trustedClientIp || req.ip || 'unknown',
+          geoCountryVerifier,
+          anonymizerDetector,
+        });
+
+        res.status(201).json({
+          ok: true,
+          profile: {
+            fullName: profile.fullName,
+            verifiedEmail: profile.verifiedEmail,
+            age: profile.age,
+            residentialAddress: profile.residentialAddress,
+            phone: profile.phone,
+            submittedAt: profile.submittedAt.toISOString(),
+          },
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   router.post(
     '/votes',
@@ -173,6 +269,8 @@ export function createPublicAndVotingRouter(
           installContext,
           ...(clientSignals ? { clientSignals } : {}),
           turnstileVerifier,
+          geoCountryVerifier,
+          anonymizerDetector,
         });
 
         res.status(201).json({

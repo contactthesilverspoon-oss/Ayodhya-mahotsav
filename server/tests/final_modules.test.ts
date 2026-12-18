@@ -12,6 +12,7 @@ import {
   it,
 } from 'vitest';
 import { createApp } from '../src/app.js';
+import { SyntheticIndiaGeoVerifier } from './helpers/geoTestFakes.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import {
   Admin,
@@ -360,6 +361,7 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
     const app = createApp(makeEnv(mongoUri), {
       googleTokenVerifier: googleVerifier,
       turnstileVerifier: syntheticTurnstileVerifier,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
 
     const adminAgent = request.agent(app);
@@ -469,6 +471,17 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
       .send({ idToken: 'token-voter-1' })
       .expect(200);
 
+    await voter1Agent
+      .post('/api/voter/profile')
+      .set('X-CSRF-Token', v1Csrf)
+      .send({
+        fullName: 'First Voter',
+        age: 28,
+        residentialAddress: '21 Ram Path, Civil Lines, Ayodhya, UP 224001',
+        phone: '+919876543211',
+      })
+      .expect(201);
+
     const vote1Res = await voter1Agent
       .post('/api/votes')
       .set('X-CSRF-Token', v1Csrf)
@@ -497,6 +510,16 @@ describe('Final Modules (1, 2 & 3) — Full End-to-End & Security Verification',
       .set('X-CSRF-Token', v2Csrf)
       .send({ idToken: 'token-voter-2' })
       .expect(200);
+    await voter2Agent
+      .post('/api/voter/profile')
+      .set('X-CSRF-Token', v2Csrf)
+      .send({
+        fullName: '=HYPERLINK("http://x","Evil")',
+        age: 30,
+        residentialAddress: '22 Saryu Vihar, Ayodhya, UP 224001',
+        phone: '+919876543212',
+      })
+      .expect(201);
     await voter2Agent
       .post('/api/votes')
       .set('X-CSRF-Token', v2Csrf)

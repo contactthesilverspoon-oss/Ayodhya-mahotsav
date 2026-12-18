@@ -51,6 +51,54 @@ describe('Environment configuration validation', () => {
       })
     ).toThrow(/STAFF_JWT_SECRET/);
   });
+
+  it('requires a valid 64-char hex VOTER_PII_ENCRYPTION_KEY in production with no silent fallback, while preserving dev fallback', () => {
+    const validProdSecrets = {
+      NODE_ENV: 'production',
+      CLIENT_ORIGIN: 'https://ayodhya-mahotsav.netlify.app',
+      MONGODB_URI: 'mongodb+srv://user:pass@cluster.mongodb.net/db',
+      STAFF_JWT_SECRET: 'staff-jwt-secret-key-min-32-characters-001',
+      VOTER_JWT_SECRET: 'voter-jwt-secret-key-min-32-characters-002',
+      COOKIE_SECRET: 'cookie-secret-key-min-32-characters-003',
+      CSRF_SECRET: 'csrf-secret-key-min-32-characters-004',
+      VOTER_IDENTITY_HMAC_SECRET: 'voter-identity-hmac-min-32-characters-005',
+      ACCESS_CODE_HMAC_SECRET: 'access-code-hmac-min-32-characters-006',
+      DEVICE_HMAC_SECRET: 'device-hmac-secret-min-32-characters-007',
+      IP_HASH_SALT: 'ip-hash-salt-secret-min-32-characters-008',
+    };
+
+    expect(() => parseEnv(validProdSecrets)).toThrow(/VOTER_PII_ENCRYPTION_KEY/);
+    expect(() =>
+      parseEnv({
+        ...validProdSecrets,
+        VOTER_PII_ENCRYPTION_KEY: 'too-short-key',
+      })
+    ).toThrow(/64-character hexadecimal/);
+    expect(() =>
+      parseEnv({
+        ...validProdSecrets,
+        VOTER_PII_ENCRYPTION_KEY: 'g'.repeat(64),
+      })
+    ).toThrow(/64-character hexadecimal/);
+    expect(() =>
+      parseEnv({
+        ...validProdSecrets,
+        VOTER_PII_ENCRYPTION_KEY: '0'.repeat(64),
+      })
+    ).toThrow(/entropy/i);
+
+    const validHex64 =
+      '1f2e3d4c5b6a79887766554433221100fedcba98765432100123456789abcdef';
+    const parsedProd = parseEnv({
+      ...validProdSecrets,
+      VOTER_PII_ENCRYPTION_KEY: validHex64,
+    });
+    expect(parsedProd.voterPiiEncryptionKey).toBe(validHex64);
+
+    // Local development without explicit VOTER_PII_ENCRYPTION_KEY remains supported
+    const parsedDev = parseEnv({ NODE_ENV: 'development' });
+    expect(parsedDev.voterPiiEncryptionKey).toMatch(/^[0-9a-f]{64}$/);
+  });
 });
 
 describe('API foundation, security headers, CORS, and /api/health', () => {

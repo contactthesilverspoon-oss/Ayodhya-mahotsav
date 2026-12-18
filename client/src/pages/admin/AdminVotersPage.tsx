@@ -16,7 +16,7 @@ import {
   istDateStartIso,
 } from '../../lib/api';
 
-type VotersTab = 'votes' | 'identities' | 'summary';
+type VotersTab = 'votes' | 'profiles' | 'identities' | 'summary';
 type FraudPresetFilter =
   | 'all'
   | 'normal'
@@ -30,6 +30,10 @@ interface VoteRecordItem {
   voterIdentityId: string;
   voterName: string;
   voterEmail: string;
+  voterAge?: number | null;
+  voterPhone?: string | null;
+  voterAddress?: string | null;
+  voterProfileSubmittedAt?: string | null;
   influencerId: string;
   influencerName: string;
   reviewStatus: 'approved' | 'pending_review' | 'rejected';
@@ -41,6 +45,10 @@ interface VoteRecordItem {
   ipDistinctAccounts24h: number;
   ipDistinctAccountsLifetime: number;
   installDistinctAccounts24h: number;
+  geoCountryCode?: string | null;
+  geoDecision?: 'allowed_in' | 'blocked_non_in' | 'blocked_unverified' | null;
+  anonymizerDecision?: 'clear' | 'detected' | 'unavailable' | null;
+  geoCheckedAt?: string | null;
   reviewedAt: string | null;
   reviewedByName: string | null;
   reviewReason: string | null;
@@ -66,6 +74,27 @@ interface VoterIdentityItem {
   votedAt: string;
 }
 
+interface AdminVoterProfileItem {
+  id: string;
+  fullName: string;
+  verifiedEmail: string;
+  age: number;
+  phone: string;
+  residentialAddress: string;
+  submittedAt: string;
+  geoCountryCode: string | null;
+  geoDecision: 'allowed_in' | 'blocked_non_in' | 'blocked_unverified' | null;
+  anonymizerDecision: 'clear' | 'detected' | 'unavailable' | null;
+  geoCheckedAt: string | null;
+  hasVoted: boolean;
+  voteId: string | null;
+  voteStatus: 'approved' | 'pending_review' | 'rejected' | 'not_voted' | 'archived';
+  reviewStatus: 'approved' | 'pending_review' | 'rejected' | null;
+  riskLevel: 'normal' | 'suspicious' | 'high_risk' | 'critical' | null;
+  influencerName: string | null;
+  votedAt: string | null;
+}
+
 const RISK_LABEL_MAP: Record<string, string> = {
   normal: 'Normal',
   suspicious: 'Suspicious',
@@ -77,6 +106,8 @@ const REVIEW_LABEL_MAP: Record<string, string> = {
   approved: 'Approved',
   pending_review: 'Pending Review',
   rejected: 'Rejected',
+  not_voted: 'Profile Saved Only',
+  archived: 'Archived',
 };
 
 export function AdminVotersPage() {
@@ -114,6 +145,17 @@ export function AdminVotersPage() {
   const [identitiesPage, setIdentitiesPage] = useState(1);
   const [identitiesTotalPages, setIdentitiesTotalPages] = useState(1);
   const [identitiesTotal, setIdentitiesTotal] = useState(0);
+
+  // Voter information profiles state
+  const [profiles, setProfiles] = useState<AdminVoterProfileItem[]>([]);
+  const [profilesLoading, setProfilesLoading] = useState(false);
+  const [profilesError, setProfilesError] = useState<string | null>(null);
+  const [profilesPage, setProfilesPage] = useState(1);
+  const [profilesTotalPages, setProfilesTotalPages] = useState(1);
+  const [profilesTotal, setProfilesTotal] = useState(0);
+  const [profileSearchInput, setProfileSearchInput] = useState('');
+  const [profileSearchQuery, setProfileSearchQuery] = useState('');
+  const [profileVoteStatus, setProfileVoteStatus] = useState('all');
 
   // Manual vote review modal
   const [reviewTarget, setReviewTarget] = useState<{
@@ -219,6 +261,34 @@ export function AdminVotersPage() {
     }
   }, [identitiesPage]);
 
+  const loadProfiles = useCallback(async () => {
+    setProfilesLoading(true);
+    setProfilesError(null);
+    try {
+      const res = await apiClient.get<{
+        ok: boolean;
+        items: AdminVoterProfileItem[];
+        pagination: { page: number; totalPages: number; total: number };
+      }>('/admin/voter-profiles', {
+        params: {
+          page: profilesPage,
+          limit: 20,
+          voteStatus: profileVoteStatus,
+          ...(profileSearchQuery ? { search: profileSearchQuery } : {}),
+        },
+      });
+      setProfiles(res.data.items);
+      setProfilesTotalPages(res.data.pagination.totalPages);
+      setProfilesTotal(res.data.pagination.total);
+    } catch (err) {
+      setProfilesError(
+        getApiErrorMessage(err, 'Failed to load voter information records.')
+      );
+    } finally {
+      setProfilesLoading(false);
+    }
+  }, [profilesPage, profileVoteStatus, profileSearchQuery]);
+
   useEffect(() => {
     void loadVotes();
   }, [loadVotes]);
@@ -226,10 +296,15 @@ export function AdminVotersPage() {
   useEffect(() => {
     if (activeTab === 'identities') {
       void loadIdentities();
+    } else if (activeTab === 'profiles') {
+      void loadProfiles();
     }
-  }, [activeTab, loadIdentities]);
+  }, [activeTab, loadIdentities, loadProfiles]);
 
-  const triggerExport = (dataset: 'votes' | 'voters', format: 'csv' | 'xlsx') => {
+  const triggerExport = (
+    dataset: 'votes' | 'voters' | 'voter_profiles',
+    format: 'csv' | 'xlsx'
+  ) => {
     const url = `${clientEnv.apiBaseUrl}/admin/exports/download?dataset=${dataset}&format=${format}&includeDeleted=${includeDeleted ? 'true' : 'false'}`;
     window.open(url, '_blank', 'noopener,noreferrer');
   };
@@ -321,6 +396,12 @@ export function AdminVotersPage() {
     setSearchQuery(searchInput.trim());
   };
 
+  const handleProfileFilterSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setProfilesPage(1);
+    setProfileSearchQuery(profileSearchInput.trim());
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col justify-between gap-4 border-b border-[#E5D8C0] pb-5 sm:flex-row sm:items-end">
@@ -346,6 +427,13 @@ export function AdminVotersPage() {
             className="rounded-lg border border-[#E5D8C0] bg-white px-3.5 py-2 text-xs font-semibold text-[#1F1A17] hover:bg-[#F3ECDE]"
           >
             Export Votes Excel
+          </button>
+          <button
+            type="button"
+            onClick={() => triggerExport('voter_profiles', 'csv')}
+            className="rounded-lg border border-[#E5D8C0] bg-white px-3.5 py-2 text-xs font-semibold text-[#1F1A17] hover:bg-[#F3ECDE]"
+          >
+            Export Voter Profiles
           </button>
           <button
             type="button"
@@ -405,6 +493,7 @@ export function AdminVotersPage() {
         {(
           [
             { key: 'votes', label: 'Vote History & Review' },
+            { key: 'profiles', label: 'Voter Information' },
             { key: 'identities', label: 'Voter Identity Ledger' },
             { key: 'summary', label: 'Counted Totals' },
           ] as const
@@ -481,7 +570,7 @@ export function AdminVotersPage() {
               type="search"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Voter name, email, or ID..."
+              placeholder="Name, email, phone, or ID..."
               className="rounded-lg border border-[#E5D8C0] px-3 py-2 text-sm focus:border-[#B4431F] focus:outline-none"
             />
             <select
@@ -572,6 +661,20 @@ export function AdminVotersPage() {
                         <td className="px-4 py-3">
                           <p className="font-semibold text-[#1F1A17]">{v.voterName}</p>
                           <p className="text-[#75685D]">{v.voterEmail}</p>
+                          {v.voterAge !== null && v.voterAge !== undefined ? (
+                            <div className="mt-1 space-y-0.5 text-[11px] text-[#4A4039]">
+                              <p>
+                                Age <strong>{v.voterAge}</strong> · {v.voterPhone}
+                              </p>
+                              <p className="max-w-xs line-clamp-2 text-[#5A4F46]">
+                                {v.voterAddress}
+                              </p>
+                            </div>
+                          ) : (
+                            <p className="mt-0.5 text-[10px] text-[#75685D]">
+                              Details: Historical / Not recorded
+                            </p>
+                          )}
                           {v.ipHashPrefix ? (
                             <p className="mt-0.5 font-mono text-[10px] text-[#75685D]">
                               IP {v.ipHashPrefix}
@@ -594,6 +697,35 @@ export function AdminVotersPage() {
                             {v.ipDistinctAccountsLifetime} total · Install:{' '}
                             <strong>{v.installDistinctAccounts24h}</strong>/24h
                           </p>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                            {v.geoDecision ? (
+                              <StatusBadge
+                                status={v.geoDecision}
+                                label={`Country: ${v.geoCountryCode ?? '—'}`}
+                              />
+                            ) : (
+                              <span className="rounded-full border border-stone-200 bg-stone-50 px-2 py-0.5 text-[#75685D]">
+                                Geo: Historical / Not recorded
+                              </span>
+                            )}
+                            {v.anonymizerDecision ? (
+                              <StatusBadge
+                                status={v.anonymizerDecision}
+                                label={
+                                  v.anonymizerDecision === 'clear'
+                                    ? 'VPN Check: Clear'
+                                    : v.anonymizerDecision === 'detected'
+                                      ? 'VPN Check: Flagged'
+                                      : 'VPN Check: Unavailable'
+                                }
+                              />
+                            ) : null}
+                          </div>
+                          {v.geoCheckedAt ? (
+                            <p className="mt-0.5 text-[10px] text-[#75685D]">
+                              Checked: {formatIstDateTime(v.geoCheckedAt)}
+                            </p>
+                          ) : null}
                           {v.riskSignals.length > 0 ? (
                             <div className="mt-1 flex flex-wrap gap-1">
                               {v.riskSignals.map((sig) => (
@@ -674,6 +806,147 @@ export function AdminVotersPage() {
                 totalPages={votesTotalPages}
                 total={votesTotal}
                 onPageChange={setVotesPage}
+              />
+            </div>
+          )}
+        </div>
+      ) : activeTab === 'profiles' ? (
+        <div className="space-y-4">
+          <form
+            onSubmit={handleProfileFilterSubmit}
+            className="grid gap-3 rounded-xl border border-[#E5D8C0] bg-white p-4 sm:grid-cols-3"
+          >
+            <input
+              type="search"
+              value={profileSearchInput}
+              onChange={(e) => setProfileSearchInput(e.target.value)}
+              placeholder="Search voter name, verified email, or phone..."
+              className="rounded-lg border border-[#E5D8C0] px-3 py-2 text-sm focus:border-[#B4431F] focus:outline-none sm:col-span-2"
+            />
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="Filter by vote status"
+                value={profileVoteStatus}
+                onChange={(e) => {
+                  setProfileVoteStatus(e.target.value);
+                  setProfilesPage(1);
+                }}
+                className="w-full rounded-lg border border-[#E5D8C0] bg-white px-3 py-2 text-sm"
+              >
+                <option value="all">All Vote Statuses</option>
+                <option value="approved">Approved Votes</option>
+                <option value="pending_review">Pending Review</option>
+                <option value="rejected">Rejected Votes</option>
+                <option value="not_voted">Profile Saved · Not Yet Voted</option>
+              </select>
+              <button
+                type="submit"
+                className="shrink-0 rounded-lg bg-[#1F1A17] px-4 py-2 text-xs font-semibold uppercase tracking-wider text-[#FAF6EE]"
+              >
+                Search
+              </button>
+            </div>
+          </form>
+
+          {profilesError ? (
+            <ErrorBanner
+              message={profilesError}
+              onRetry={() => void loadProfiles()}
+            />
+          ) : null}
+
+          {profilesLoading ? (
+            <TableSkeleton rows={6} cols={6} />
+          ) : profiles.length === 0 ? (
+            <EmptyState
+              title="No voter information profiles found"
+              description="Submitted encrypted voter profiles appear here for authorized administrators. Historical votes recorded prior to mandatory profile collection have no fabricated details."
+            />
+          ) : (
+            <div className="overflow-hidden rounded-xl border border-[#E5D8C0] bg-white">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[#E5D8C0] bg-[#F3ECDE] uppercase tracking-wider text-[#5A4F46]">
+                    <tr>
+                      <th className="px-4 py-3">Voter &amp; Verified Email</th>
+                      <th className="px-4 py-3">Age &amp; Phone</th>
+                      <th className="px-4 py-3">Full Residential Address</th>
+                      <th className="px-4 py-3">Geo &amp; Anonymizer</th>
+                      <th className="px-4 py-3">Vote &amp; Review Status</th>
+                      <th className="px-4 py-3">Submitted / Voted (IST)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5D8C0]">
+                    {profiles.map((p) => (
+                      <tr key={p.id} className="hover:bg-[#FAF6EE]/60">
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-[#1F1A17]">{p.fullName}</p>
+                          <p className="text-[#75685D]">{p.verifiedEmail}</p>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-[#1F1A17]">
+                          <p>
+                            Age: <strong>{p.age}</strong>
+                          </p>
+                          <p className="font-mono text-[11px] text-[#4A4039]">
+                            {p.phone}
+                          </p>
+                        </td>
+                        <td className="max-w-xs px-4 py-3 text-[#4A4039]">
+                          {p.residentialAddress}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap gap-1.5 text-[10px]">
+                            {p.geoDecision ? (
+                              <StatusBadge
+                                status={p.geoDecision}
+                                label={`Country: ${p.geoCountryCode ?? '—'}`}
+                              />
+                            ) : (
+                              <span className="text-[#75685D]">—</span>
+                            )}
+                            {p.anonymizerDecision ? (
+                              <StatusBadge
+                                status={p.anonymizerDecision}
+                                label={
+                                  p.anonymizerDecision === 'clear'
+                                    ? 'VPN: Clear'
+                                    : p.anonymizerDecision === 'detected'
+                                      ? 'VPN: Flagged'
+                                      : 'VPN: Unavailable'
+                                }
+                              />
+                            ) : null}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <StatusBadge
+                            status={p.voteStatus}
+                            label={REVIEW_LABEL_MAP[p.voteStatus] ?? p.voteStatus}
+                          />
+                          {p.influencerName ? (
+                            <p className="mt-1 text-[11px] font-medium text-[#4A4039]">
+                              For: {p.influencerName}
+                            </p>
+                          ) : null}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-[#4A4039]">
+                          <p>Profile: {formatIstDateTime(p.submittedAt)}</p>
+                          {p.votedAt ? (
+                            <p className="text-[11px] text-[#75685D]">
+                              Voted: {formatIstDateTime(p.votedAt)}
+                            </p>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination
+                page={profilesPage}
+                totalPages={profilesTotalPages}
+                total={profilesTotal}
+                onPageChange={setProfilesPage}
               />
             </div>
           )}

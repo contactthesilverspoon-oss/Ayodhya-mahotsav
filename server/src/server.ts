@@ -8,11 +8,28 @@ import {
 } from './config/database.js';
 import { loadEnv } from './config/env.js';
 import { getOrCreateEventConfig } from './services/event.service.js';
+import {
+  assertGeoIpReadyForServer,
+  createAnonymizerDetector,
+  createGeoCountryVerifier,
+} from './services/geoLocation.service.js';
 import { logEvent } from './utils/logger.js';
 
 async function bootstrap(): Promise<void> {
   const env = loadEnv();
-  const app = createApp(env);
+  const geoCountryVerifier = createGeoCountryVerifier(env);
+  const anonymizerDetector = createAnonymizerDetector(env);
+
+  const [geoIpDatabaseAvailable, anonymizerDetectionAvailable] =
+    await Promise.all([
+      assertGeoIpReadyForServer(env, geoCountryVerifier),
+      anonymizerDetector.isAvailable(),
+    ]);
+
+  const app = createApp(env, {
+    geoCountryVerifier,
+    anonymizerDetector,
+  });
 
   await connectDatabase(env.mongodbUri, env.mongodbDbName);
 
@@ -27,6 +44,8 @@ async function bootstrap(): Promise<void> {
     logEvent('info', 'SERVER_LISTENING', {
       port: env.port,
       nodeEnv: env.nodeEnv,
+      geoIpDatabaseAvailable,
+      anonymizerDetectionAvailable,
     });
   });
 

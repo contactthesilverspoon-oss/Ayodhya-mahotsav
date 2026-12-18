@@ -12,6 +12,11 @@ export {
 } from './Influencer.js';
 export { VoterIdentity, type IVoterIdentity } from './VoterIdentity.js';
 export {
+  VoterProfile,
+  type IVoterProfile,
+  type VoterPiiPayload,
+} from './VoterProfile.js';
+export {
   Vote,
   type IVote,
   type VoteReviewStatus,

@@ -157,6 +157,54 @@ export function normalizeIpAddress(rawIp: string | undefined | null): string {
   return 'unknown';
 }
 
+const NON_PUBLIC_IP_BLOCKLIST = new net.BlockList();
+// IPv4 non-public / reserved ranges (RFC 1918, RFC 6598 CGNAT internal space, RFC 5737 docs, loopback, link-local, multicast)
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('0.0.0.0', 8, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('10.0.0.0', 8, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('100.64.0.0', 10, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('127.0.0.0', 8, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('169.254.0.0', 16, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('172.16.0.0', 12, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('192.0.0.0', 24, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('192.0.2.0', 24, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('192.168.0.0', 16, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('198.18.0.0', 15, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('198.51.100.0', 24, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('203.0.113.0', 24, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('224.0.0.0', 4, 'ipv4');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('240.0.0.0', 4, 'ipv4');
+
+// IPv6 non-public / reserved ranges (unspecified, loopback, discard, ULA, link-local, documentation, multicast)
+NON_PUBLIC_IP_BLOCKLIST.addAddress('::', 'ipv6');
+NON_PUBLIC_IP_BLOCKLIST.addAddress('::1', 'ipv6');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('100::', 64, 'ipv6');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('fc00::', 7, 'ipv6');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('fe80::', 10, 'ipv6');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('2001:db8::', 32, 'ipv6');
+NON_PUBLIC_IP_BLOCKLIST.addSubnet('ff00::', 8, 'ipv6');
+
+/**
+ * Returns true strictly for globally routable public IPv4/IPv6 addresses.
+ * Rejects private, loopback, link-local, CGNAT RFC6598, ULA, documentation,
+ * multicast, invalid, and missing addresses so geo-verification fails closed.
+ */
+export function isPublicRoutableIp(rawIp: string | undefined | null): boolean {
+  const normalized = normalizeIpAddress(rawIp);
+  if (normalized === 'unknown') {
+    return false;
+  }
+
+  const version = net.isIP(normalized);
+  if (version !== 4 && version !== 6) {
+    return false;
+  }
+
+  return !NON_PUBLIC_IP_BLOCKLIST.check(
+    normalized,
+    version === 6 ? 'ipv6' : 'ipv4'
+  );
+}
+
 export async function hashPassword(plainPassword: string): Promise<string> {
   return bcrypt.hash(plainPassword, BCRYPT_ROUNDS);
 }
@@ -233,4 +281,58 @@ export function normalizeAccessCode(input: string): string {
     .toUpperCase()
     .replace(/^AYM-?/, '')
     .replace(/[\s-]+/g, '');
+}
+
+export interface EncryptedPiiEnvelope {
+  v: 1;
+  iv: string;
+  tag: string;
+  data: string;
+}
+
+function deriveAes256GcmKey(secretMaterial: string): Buffer {
+  return crypto
+    .createHmac('sha256', secretMaterial)
+    .update('ayodhya-mahotsav-aes-256-gcm-v1', 'utf8')
+    .digest();
+}
+
+export function encryptJsonPii(
+  payload: unknown,
+  secretMaterial: string,
+  aad?: string
+): EncryptedPiiEnvelope {
+  const key = deriveAes256GcmKey(secretMaterial);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  if (aad) {
+    cipher.setAAD(Buffer.from(aad, 'utf8'));
+  }
+  const plaintext = Buffer.from(JSON.stringify(payload), 'utf8');
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    v: 1,
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    data: encrypted.toString('base64'),
+  };
+}
+
+export function decryptJsonPii<T>(
+  envelope: EncryptedPiiEnvelope,
+  secretMaterial: string,
+  aad?: string
+): T {
+  const key = deriveAes256GcmKey(secretMaterial);
+  const iv = Buffer.from(envelope.iv, 'base64');
+  const tag = Buffer.from(envelope.tag, 'base64');
+  const data = Buffer.from(envelope.data, 'base64');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  if (aad) {
+    decipher.setAAD(Buffer.from(aad, 'utf8'));
+  }
+  decipher.setAuthTag(tag);
+  const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
+  return JSON.parse(decrypted.toString('utf8')) as T;
 }

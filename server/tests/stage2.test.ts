@@ -10,6 +10,8 @@ import {
   it,
 } from 'vitest';
 import { createApp } from '../src/app.js';
+import { SyntheticIndiaGeoVerifier } from './helpers/geoTestFakes.js';
+import { seedVoterProfileForTest } from './helpers/voterProfileTestHelper.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import {
   Admin,
@@ -208,6 +210,7 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
     return createApp(env, {
       googleTokenVerifier: fakeGoogleVerifier,
       turnstileVerifier: fakeTurnstileVerifier,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
   }
 
@@ -472,6 +475,17 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
     expect(googleRes.status).toBe(200);
     expect(googleRes.body.voter.hasVoted).toBe(false);
 
+    await voterA
+      .post('/api/voter/profile')
+      .set('X-CSRF-Token', csrfA)
+      .send({
+        fullName: 'Synthetic Voter Alpha',
+        age: 26,
+        residentialAddress: '10 Ram Nagar, Ayodhya, UP 224001',
+        phone: '+919876543215',
+      })
+      .expect(201);
+
     const vote1 = await voterA
       .post('/api/votes')
       .set('X-CSRF-Token', csrfA)
@@ -513,6 +527,17 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
       .post('/api/auth/google/verify')
       .set('X-CSRF-Token', csrfRace)
       .send({ idToken: 'token:voter-race' });
+
+    await voterRace
+      .post('/api/voter/profile')
+      .set('X-CSRF-Token', csrfRace)
+      .send({
+        fullName: 'Synthetic Race Voter',
+        age: 29,
+        residentialAddress: '11 Ram Nagar, Ayodhya, UP 224001',
+        phone: '+919876543216',
+      })
+      .expect(201);
 
     const raceResults = await Promise.all([
       voterRace
@@ -644,15 +669,24 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
     ).rejects.toMatchObject({ statusCode: 403, code: 'EVENT_CLOSED' });
 
     // Inside official window succeeds!
+    const betaVoter = TEST_USERS['token:voter-beta']!;
+    await seedVoterProfileForTest({
+      env,
+      sub: betaVoter.sub,
+      fullName: betaVoter.name,
+      email: betaVoter.email,
+      phone: '+919876543217',
+    });
     const duringEventDate = new Date('2026-12-20T12:00:00+05:30');
     const validInsideWindow = await submitVote({
       env,
-      voter: TEST_USERS['token:voter-beta']!,
+      voter: betaVoter,
       influencerSlug: influencer.slug,
       turnstileToken: 'valid-turnstile-token',
       remoteIp: '203.0.113.10',
       installContext: { installId: 'inst-1', wasMissing: false, wasTampered: false },
       turnstileVerifier: fakeTurnstileVerifier,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
       now: duringEventDate,
     });
     expect(validInsideWindow.influencerSlug).toBe(influencer.slug);
@@ -730,9 +764,18 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
       }))
     );
 
+    const riskVoter = TEST_USERS['token:voter-risk']!;
+    await seedVoterProfileForTest({
+      env,
+      sub: riskVoter.sub,
+      fullName: riskVoter.name,
+      email: riskVoter.email,
+      phone: '+919876543218',
+    });
+
     const riskyVote = await submitVote({
       env,
-      voter: TEST_USERS['token:voter-risk']!,
+      voter: riskVoter,
       influencerSlug: influencer.slug,
       turnstileToken: 'valid-turnstile-token',
       remoteIp: '198.51.100.77',
@@ -748,6 +791,7 @@ describe('Stage 2 — Secure Backend, Access Codes, RBAC, Device Risk & Global V
         screenBucket: 'mobile',
       },
       turnstileVerifier: fakeTurnstileVerifier,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
     expect(riskyVote.influencerSlug).toBe(influencer.slug);
 

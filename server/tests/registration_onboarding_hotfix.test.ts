@@ -10,6 +10,7 @@ import {
   it,
 } from 'vitest';
 import { createApp } from '../src/app.js';
+import { SyntheticIndiaGeoVerifier } from './helpers/geoTestFakes.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import {
   Admin,
@@ -163,7 +164,11 @@ describe('Hotfix — Access-Code Verified + Login-Gated Participant Onboarding W
     };
 
     const env = buildEnv(mongoUri);
-    const app = createApp(env, { googleTokenVerifier, turnstileVerifier });
+    const app = createApp(env, {
+      googleTokenVerifier,
+      turnstileVerifier,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
+    });
 
     // Seed pre-existing approved participant + vote record that must remain untouched throughout onboarding
     const seededAdmin = await Admin.findOne({ email: 'owner@ayodhya.test' }).lean();
@@ -485,6 +490,17 @@ describe('Hotfix — Access-Code Verified + Login-Gated Participant Onboarding W
       .set('X-CSRF-Token', voterCsrf)
       .send({ idToken: 'voter-tok-1' })
       .expect(200);
+
+    await voterAgent
+      .post('/api/voter/profile')
+      .set('X-CSRF-Token', voterCsrf)
+      .send({
+        fullName: 'Hotfix Verified Voter',
+        age: 24,
+        residentialAddress: '8 Hanumangarhi Road, Ayodhya, UP 224001',
+        phone: '+919876543213',
+      })
+      .expect(201);
 
     await voterAgent
       .post('/api/votes')

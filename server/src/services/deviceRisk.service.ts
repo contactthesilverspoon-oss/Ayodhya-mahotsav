@@ -5,7 +5,13 @@ import {
   DeviceRiskRecord,
   type DeviceRiskReviewStatus,
 } from '../models/DeviceRiskRecord.js';
-import { Vote, type VoteReviewStatus, type VoteRiskLevel } from '../models/Vote.js';
+import {
+  Vote,
+  type VoteAnonymizerDecision,
+  type VoteGeoDecision,
+  type VoteReviewStatus,
+  type VoteRiskLevel,
+} from '../models/Vote.js';
 import {
   generateRandomToken,
   hmacSha256,
@@ -121,6 +127,13 @@ export function hashOptionalClientSignals(
   return hmacSha256(secret, JSON.stringify(normalized));
 }
 
+export interface DeviceRiskGeoMetadata {
+  geoCountryCode: string | null;
+  geoDecision: VoteGeoDecision | null;
+  anonymizerDecision: VoteAnonymizerDecision | null;
+  geoCheckedAt: Date | null;
+}
+
 export interface EvaluateDeviceRiskParams {
   env: AppEnv;
   installContext: InstallCookieContext;
@@ -128,6 +141,7 @@ export interface EvaluateDeviceRiskParams {
   remoteIp: string;
   googleSubHash?: string;
   influencerId: Types.ObjectId;
+  geoMetadata?: DeviceRiskGeoMetadata;
   now?: Date;
 }
 
@@ -145,6 +159,10 @@ export interface EvaluatedDeviceRisk {
   ipDistinctAccounts24h: number;
   ipDistinctAccountsLifetime: number;
   installDistinctAccounts24h: number;
+  geoCountryCode: string | null;
+  geoDecision: VoteGeoDecision | null;
+  anonymizerDecision: VoteAnonymizerDecision | null;
+  geoCheckedAt: Date | null;
   documentPayload: {
     _id: Types.ObjectId;
     installIdHash: string;
@@ -159,6 +177,10 @@ export interface EvaluatedDeviceRisk {
     ipDistinctAccounts24h: number;
     ipDistinctAccountsLifetime: number;
     installDistinctAccounts24h: number;
+    geoCountryCode: string | null;
+    geoDecision: VoteGeoDecision | null;
+    anonymizerDecision: VoteAnonymizerDecision | null;
+    geoCheckedAt: Date | null;
     influencerId: Types.ObjectId;
     expiresAt: Date;
   };
@@ -404,6 +426,7 @@ export async function computeDeviceRisk(
     remoteIp,
     googleSubHash = null,
     influencerId,
+    geoMetadata,
     now = new Date(),
   } = params;
   const window24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
@@ -448,6 +471,11 @@ export async function computeDeviceRisk(
 
   const recordId = new mongoose.Types.ObjectId();
 
+  const geoCountryCode = geoMetadata?.geoCountryCode ?? null;
+  const geoDecision = geoMetadata?.geoDecision ?? null;
+  const anonymizerDecision = geoMetadata?.anonymizerDecision ?? null;
+  const geoCheckedAt = geoMetadata?.geoCheckedAt ?? null;
+
   return {
     recordId,
     riskScore: classified.riskScore,
@@ -462,6 +490,10 @@ export async function computeDeviceRisk(
     ipDistinctAccounts24h,
     ipDistinctAccountsLifetime,
     installDistinctAccounts24h,
+    geoCountryCode,
+    geoDecision,
+    anonymizerDecision,
+    geoCheckedAt,
     documentPayload: {
       _id: recordId,
       installIdHash,
@@ -476,6 +508,10 @@ export async function computeDeviceRisk(
       ipDistinctAccounts24h,
       ipDistinctAccountsLifetime,
       installDistinctAccounts24h,
+      geoCountryCode,
+      geoDecision,
+      anonymizerDecision,
+      geoCheckedAt,
       influencerId,
       expiresAt,
     },

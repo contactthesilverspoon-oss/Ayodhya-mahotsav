@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
@@ -33,6 +34,8 @@ const SECRET_KEYS = [
   'IP_HASH_SALT',
 ] as const;
 
+const HEX_64_KEY_PATTERN = /^[0-9a-fA-F]{64}$/;
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -50,6 +53,7 @@ const envSchema = z
     ACCESS_CODE_HMAC_SECRET: optionalNonEmptyString,
     DEVICE_HMAC_SECRET: optionalNonEmptyString,
     IP_HASH_SALT: optionalNonEmptyString,
+    VOTER_PII_ENCRYPTION_KEY: optionalNonEmptyString,
 
     GOOGLE_CLIENT_ID: optionalNonEmptyString,
     GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
@@ -83,6 +87,12 @@ const envSchema = z
     IP_RISK_HIGH_MAX: z.coerce.number().int().min(1).max(10000).default(15),
     INSTALL_SWITCH_REVIEW_THRESHOLD: z.coerce.number().int().min(2).max(1000).default(3),
     IP_RISK_REVIEW_ON_SUSPICIOUS: z.enum(['true', 'false']).default('false'),
+
+    GEOLITE2_COUNTRY_DB_PATH: optionalNonEmptyString,
+    ANONYMIZER_MMDB_PATH: optionalNonEmptyString,
+    ANONYMIZER_BLOCKLIST_PATH: optionalNonEmptyString,
+    MAXMIND_ACCOUNT_ID: optionalNonEmptyString,
+    MAXMIND_LICENSE_KEY: optionalNonEmptyString,
   })
   .superRefine((data, ctx) => {
     if (data.MONGODB_URI && !/^mongodb(\+srv)?:\/\//.test(data.MONGODB_URI)) {
@@ -99,6 +109,40 @@ const envSchema = z
         path: ['MONGODB_URI'],
         message: 'MONGODB_URI is required when NODE_ENV is production',
       });
+    }
+
+    if (data.NODE_ENV === 'production') {
+      if (!data.VOTER_PII_ENCRYPTION_KEY) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['VOTER_PII_ENCRYPTION_KEY'],
+          message:
+            'VOTER_PII_ENCRYPTION_KEY is required in production and must be a valid 64-character hexadecimal key (32 bytes)',
+        });
+      } else if (!HEX_64_KEY_PATTERN.test(data.VOTER_PII_ENCRYPTION_KEY)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['VOTER_PII_ENCRYPTION_KEY'],
+          message:
+            'VOTER_PII_ENCRYPTION_KEY must be a valid 64-character hexadecimal key (32 bytes)',
+        });
+      } else if (new Set(data.VOTER_PII_ENCRYPTION_KEY.toLowerCase()).size < 8) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['VOTER_PII_ENCRYPTION_KEY'],
+          message:
+            'VOTER_PII_ENCRYPTION_KEY must have sufficient entropy and must not be a repeated-character placeholder',
+        });
+      }
+    } else if (data.VOTER_PII_ENCRYPTION_KEY) {
+      if (!HEX_64_KEY_PATTERN.test(data.VOTER_PII_ENCRYPTION_KEY)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['VOTER_PII_ENCRYPTION_KEY'],
+          message:
+            'VOTER_PII_ENCRYPTION_KEY, when provided, must be a valid 64-character hexadecimal key (32 bytes)',
+        });
+      }
     }
 
     for (const key of SECRET_KEYS) {
@@ -204,6 +248,7 @@ export interface AppEnv {
   accessCodeHmacSecret: string;
   deviceHmacSecret: string;
   ipHashSalt: string;
+  voterPiiEncryptionKey: string;
 
   googleClientId: string | undefined;
   googleClientSecret: string | undefined;
@@ -240,6 +285,14 @@ export interface AppEnv {
     installSwitchReviewThreshold: number;
     reviewOnSuspicious: boolean;
   };
+  geoRestriction: {
+    allowedCountryCode: 'IN';
+    countryDbPath: string;
+    anonymizerMmdbPath: string | undefined;
+    anonymizerBlocklistPaths: string[];
+    maxmindAccountId: string | undefined;
+    maxmindLicenseKey: string | undefined;
+  };
 }
 
 export function parseOriginsList(rawOrigins: string): string[] {
@@ -247,6 +300,14 @@ export function parseOriginsList(rawOrigins: string): string[] {
     .split(',')
     .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter((origin) => origin.length > 0);
+}
+
+export function resolveGeoLite2CountryDbPath(rawPath?: string): string {
+  const candidate = (rawPath ?? '').trim();
+  return path.resolve(
+    process.cwd(),
+    candidate.length > 0 ? candidate : 'data/GeoLite2-Country.mmdb'
+  );
 }
 
 export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
@@ -261,6 +322,34 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
 
   const data = parsed.data;
 
+  const accessCodeHmacSecret =
+    data.ACCESS_CODE_HMAC_SECRET ?? getEphemeralDevSecret('ACCESS_CODE_HMAC_SECRET');
+  const deviceHmacSecret =
+    data.DEVICE_HMAC_SECRET ?? getEphemeralDevSecret('DEVICE_HMAC_SECRET');
+  const ipHashSalt = data.IP_HASH_SALT ?? getEphemeralDevSecret('IP_HASH_SALT');
+  const voterIdentityHmacSecret =
+    data.VOTER_IDENTITY_HMAC_SECRET ??
+    getEphemeralDevSecret('VOTER_IDENTITY_HMAC_SECRET');
+  const cookieSecret =
+    data.COOKIE_SECRET ?? getEphemeralDevSecret('COOKIE_SECRET');
+  let voterPiiEncryptionKey: string;
+  if (data.NODE_ENV === 'production') {
+    if (!data.VOTER_PII_ENCRYPTION_KEY) {
+      throw new Error(
+        'Invalid server environment configuration: VOTER_PII_ENCRYPTION_KEY is required in production'
+      );
+    }
+    voterPiiEncryptionKey = data.VOTER_PII_ENCRYPTION_KEY;
+  } else {
+    // Only non-production environments fall back to an ephemeral/derived dev key when omitted.
+    voterPiiEncryptionKey =
+      data.VOTER_PII_ENCRYPTION_KEY ??
+      crypto
+        .createHmac('sha256', voterIdentityHmacSecret)
+        .update(`voter-pii-encryption-v1:${cookieSecret}`, 'utf8')
+        .digest('hex');
+  }
+
   return {
     nodeEnv: data.NODE_ENV,
     isProduction: data.NODE_ENV === 'production',
@@ -272,15 +361,13 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
 
     staffJwtSecret: data.STAFF_JWT_SECRET ?? getEphemeralDevSecret('STAFF_JWT_SECRET'),
     voterJwtSecret: data.VOTER_JWT_SECRET ?? getEphemeralDevSecret('VOTER_JWT_SECRET'),
-    cookieSecret: data.COOKIE_SECRET ?? getEphemeralDevSecret('COOKIE_SECRET'),
+    cookieSecret,
     csrfSecret: data.CSRF_SECRET ?? getEphemeralDevSecret('CSRF_SECRET'),
-    voterIdentityHmacSecret:
-      data.VOTER_IDENTITY_HMAC_SECRET ?? getEphemeralDevSecret('VOTER_IDENTITY_HMAC_SECRET'),
-    accessCodeHmacSecret:
-      data.ACCESS_CODE_HMAC_SECRET ?? getEphemeralDevSecret('ACCESS_CODE_HMAC_SECRET'),
-    deviceHmacSecret:
-      data.DEVICE_HMAC_SECRET ?? getEphemeralDevSecret('DEVICE_HMAC_SECRET'),
-    ipHashSalt: data.IP_HASH_SALT ?? getEphemeralDevSecret('IP_HASH_SALT'),
+    voterIdentityHmacSecret,
+    accessCodeHmacSecret,
+    deviceHmacSecret,
+    ipHashSalt,
+    voterPiiEncryptionKey,
 
     googleClientId: data.GOOGLE_CLIENT_ID,
     googleClientSecret: data.GOOGLE_CLIENT_SECRET,
@@ -323,6 +410,20 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
       ipRiskHighMax: data.IP_RISK_HIGH_MAX,
       installSwitchReviewThreshold: data.INSTALL_SWITCH_REVIEW_THRESHOLD,
       reviewOnSuspicious: data.IP_RISK_REVIEW_ON_SUSPICIOUS === 'true',
+    },
+    geoRestriction: {
+      allowedCountryCode: 'IN',
+      countryDbPath: resolveGeoLite2CountryDbPath(data.GEOLITE2_COUNTRY_DB_PATH),
+      anonymizerMmdbPath: data.ANONYMIZER_MMDB_PATH
+        ? path.resolve(process.cwd(), data.ANONYMIZER_MMDB_PATH)
+        : undefined,
+      anonymizerBlocklistPaths: data.ANONYMIZER_BLOCKLIST_PATH
+        ? parseOriginsList(data.ANONYMIZER_BLOCKLIST_PATH).map((item) =>
+            path.resolve(process.cwd(), item)
+          )
+        : [],
+      maxmindAccountId: data.MAXMIND_ACCOUNT_ID,
+      maxmindLicenseKey: data.MAXMIND_LICENSE_KEY,
     },
   };
 }

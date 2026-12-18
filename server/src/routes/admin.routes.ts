@@ -17,6 +17,7 @@ import { Mediator } from '../models/Mediator.js';
 import { RegistrationAccessCode } from '../models/RegistrationAccessCode.js';
 import { Vote } from '../models/Vote.js';
 import { VoterIdentity } from '../models/VoterIdentity.js';
+import { VoterProfile } from '../models/VoterProfile.js';
 import { recordAuditLog } from '../services/audit.service.js';
 import {
   executeDeletion,
@@ -40,6 +41,10 @@ import {
 } from '../services/leaderboard.service.js';
 import { resolveStaffActorsByIds } from '../services/staffLookup.service.js';
 import { reviewVoteDecision } from '../services/vote.service.js';
+import {
+  decryptVoterProfileDoc,
+  findMatchingProfileSubHashesBySearch,
+} from '../services/voterProfile.service.js';
 import { invalidatePublicInfluencerCache } from './public.routes.js';
 import { hashPassword } from '../utils/crypto.js';
 import {
@@ -172,8 +177,11 @@ export function createAdminRouter(
         suspiciousVotes,
         highRiskVotes,
         totalVoterIdentities,
+        totalVoterProfiles,
         duplicateVoteAttempts,
         blockedTurnstileAttempts,
+        blockedGeoAttempts,
+        blockedAnonymizerAttempts,
         activeMediators,
         flaggedRiskCount,
         eventStatus,
@@ -202,12 +210,19 @@ export function createAdminRouter(
           riskLevel: mongoose.trusted({ $in: ['high_risk', 'critical'] }),
         }),
         VoterIdentity.countDocuments({}),
+        VoterProfile.countDocuments({}),
         AuditLog.countDocuments({
           action: mongoose.trusted({
             $in: ['VOTE_REJECTED_DUPLICATE', 'VOTE_REJECTED_CONCURRENT_DUPLICATE'],
           }),
         }),
         AuditLog.countDocuments({ action: 'VOTE_TURNSTILE_FAILED' }),
+        AuditLog.countDocuments({
+          action: mongoose.trusted({
+            $in: ['VOTE_GEO_BLOCKED', 'VOTE_GEO_UNVERIFIED_BLOCKED'],
+          }),
+        }),
+        AuditLog.countDocuments({ action: 'VOTE_ANONYMIZER_BLOCKED' }),
         Mediator.countDocuments({ isActive: true, deletedAt: null }),
         DeviceRiskRecord.countDocuments({ action: 'flag' }),
         getEventStatusSnapshot(env),
@@ -240,8 +255,11 @@ export function createAdminRouter(
           suspiciousVotes,
           highRiskVotes,
           totalVoterIdentities,
+          totalVoterProfiles,
           duplicateVoteAttempts,
           blockedTurnstileAttempts,
+          blockedGeoAttempts,
+          blockedAnonymizerAttempts,
           activeMediators,
           flaggedDeviceRisks: flaggedRiskCount,
         },
@@ -1056,6 +1074,10 @@ export function createAdminRouter(
             ipDistinctAccounts24h: r.ipDistinctAccounts24h ?? 1,
             ipDistinctAccountsLifetime: r.ipDistinctAccountsLifetime ?? 1,
             installDistinctAccounts24h: r.installDistinctAccounts24h ?? 1,
+            geoCountryCode: r.geoCountryCode ?? null,
+            geoDecision: r.geoDecision ?? null,
+            anonymizerDecision: r.anonymizerDecision ?? null,
+            geoCheckedAt: r.geoCheckedAt ? r.geoCheckedAt.toISOString() : null,
             influencerId: r.influencerId?.toString() ?? null,
             influencerName: inf?.fullName ?? null,
             createdAt: r.createdAt.toISOString(),
@@ -1164,12 +1186,22 @@ export function createAdminRouter(
           andClauses.push({ $or: [{ _id: objId }, { voterIdentityId: objId }] });
         } else {
           const rx = new RegExp(escapeRegExp(searchParam.slice(0, 80)), 'i');
+          const matchedSubHashes = await findMatchingProfileSubHashesBySearch(
+            env,
+            searchParam.slice(0, 80)
+          );
+          const searchBranches: Record<string, unknown>[] = [
+            { voterName: rx },
+            { voterEmail: rx },
+            { influencerNameSnapshot: rx },
+          ];
+          if (matchedSubHashes.length > 0) {
+            searchBranches.push({
+              googleSubHash: mongoose.trusted({ $in: matchedSubHashes }),
+            });
+          }
           andClauses.push({
-            $or: [
-              { voterName: rx },
-              { voterEmail: rx },
-              { influencerNameSnapshot: rx },
-            ],
+            $or: searchBranches,
           });
         }
       }
@@ -1255,17 +1287,45 @@ export function createAdminRouter(
         ])
       );
 
+      const pageSubHashes = Array.from(
+        new Set(items.map((v) => v.googleSubHash).filter(Boolean))
+      );
+      const profileDocs =
+        pageSubHashes.length > 0
+          ? await VoterProfile.find({
+              googleSubHash: mongoose.trusted({ $in: pageSubHashes }),
+            }).lean()
+          : [];
+      const profileMap = new Map<
+        string,
+        ReturnType<typeof decryptVoterProfileDoc>
+      >();
+      for (const pDoc of profileDocs) {
+        try {
+          profileMap.set(pDoc.googleSubHash, decryptVoterProfileDoc(env, pDoc));
+        } catch {
+          // Leave missing/corrupted profile unset cleanly without crashing page
+        }
+      }
+
       res.json({
         ok: true,
         items: items.map((v) => {
           const reviewer = v.reviewedByAdminId
             ? reviewerMap.get(v.reviewedByAdminId.toString())
             : undefined;
+          const voterProfile = profileMap.get(v.googleSubHash) ?? null;
           return {
             id: v._id.toString(),
             voterIdentityId: v.voterIdentityId.toString(),
-            voterName: v.voterName,
-            voterEmail: v.voterEmail,
+            voterName: voterProfile?.fullName ?? v.voterName,
+            voterEmail: voterProfile?.verifiedEmail ?? v.voterEmail,
+            voterAge: voterProfile?.age ?? null,
+            voterPhone: voterProfile?.phone ?? null,
+            voterAddress: voterProfile?.residentialAddress ?? null,
+            voterProfileSubmittedAt: voterProfile
+              ? voterProfile.submittedAt.toISOString()
+              : null,
             influencerId: v.influencerId.toString(),
             influencerName: v.influencerNameSnapshot,
             reviewStatus: v.reviewStatus ?? 'approved',
@@ -1279,6 +1339,10 @@ export function createAdminRouter(
             ipDistinctAccounts24h: v.ipDistinctAccounts24h ?? 1,
             ipDistinctAccountsLifetime: v.ipDistinctAccountsLifetime ?? 1,
             installDistinctAccounts24h: v.installDistinctAccounts24h ?? 1,
+            geoCountryCode: v.geoCountryCode ?? null,
+            geoDecision: v.geoDecision ?? null,
+            anonymizerDecision: v.anonymizerDecision ?? null,
+            geoCheckedAt: v.geoCheckedAt ? v.geoCheckedAt.toISOString() : null,
             reviewedAt: v.reviewedAt ? v.reviewedAt.toISOString() : null,
             reviewedByName: reviewer?.name ?? null,
             reviewReason: v.reviewReason ?? null,
@@ -1388,6 +1452,125 @@ export function createAdminRouter(
     }
   });
 
+  router.get('/voter-profiles', async (req, res, next) => {
+    try {
+      const page = Math.max(1, Number(req.query.page ?? 1) || 1);
+      const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 25) || 25));
+      const searchParam =
+        typeof req.query.search === 'string' ? req.query.search.trim() : '';
+      const voteStatusParam =
+        typeof req.query.voteStatus === 'string'
+          ? req.query.voteStatus.trim()
+          : 'all';
+
+      const allProfiles = await VoterProfile.find({})
+        .sort({ submittedAt: -1 })
+        .lean();
+
+      const subHashes = allProfiles.map((p) => p.googleSubHash);
+      const linkedVotes =
+        subHashes.length > 0
+          ? await Vote.find({
+              googleSubHash: mongoose.trusted({ $in: subHashes }),
+            }).lean()
+          : [];
+      const voteBySubHash = new Map(
+        linkedVotes.map((v) => [v.googleSubHash, v])
+      );
+
+      const needle = searchParam.toLowerCase();
+      const digitsNeedle = needle.replace(/\D/g, '');
+
+      const filteredRows = [];
+      for (const pDoc of allProfiles) {
+        let decrypted;
+        try {
+          decrypted = decryptVoterProfileDoc(env, pDoc);
+        } catch {
+          continue;
+        }
+
+        if (needle.length > 0) {
+          const phoneDigits = decrypted.phone.replace(/\D/g, '');
+          const textHit =
+            decrypted.fullName.toLowerCase().includes(needle) ||
+            decrypted.verifiedEmail.toLowerCase().includes(needle) ||
+            decrypted.phone.toLowerCase().includes(needle);
+          const phoneHit =
+            digitsNeedle.length >= 3 && phoneDigits.includes(digitsNeedle);
+          if (!textHit && !phoneHit) {
+            continue;
+          }
+        }
+
+        const linkedVote = voteBySubHash.get(pDoc.googleSubHash) ?? null;
+        const derivedReviewStatus = linkedVote
+          ? linkedVote.reviewStatus ?? 'approved'
+          : null;
+        const derivedVoteStatus = !linkedVote
+          ? 'not_voted'
+          : linkedVote.deletedAt
+            ? 'archived'
+            : (derivedReviewStatus ?? 'approved');
+
+        if (voteStatusParam !== 'all') {
+          if (voteStatusParam === 'voted' && !linkedVote) continue;
+          if (voteStatusParam === 'not_voted' && linkedVote) continue;
+          if (
+            (voteStatusParam === 'approved' ||
+              voteStatusParam === 'pending_review' ||
+              voteStatusParam === 'rejected') &&
+            derivedVoteStatus !== voteStatusParam
+          ) {
+            continue;
+          }
+        }
+
+        filteredRows.push({
+          id: decrypted.id,
+          fullName: decrypted.fullName,
+          verifiedEmail: decrypted.verifiedEmail,
+          age: decrypted.age,
+          phone: decrypted.phone,
+          residentialAddress: decrypted.residentialAddress,
+          submittedAt: decrypted.submittedAt.toISOString(),
+          geoCountryCode:
+            linkedVote?.geoCountryCode ?? decrypted.geoCountryCode ?? null,
+          geoDecision: linkedVote?.geoDecision ?? decrypted.geoDecision ?? null,
+          anonymizerDecision:
+            linkedVote?.anonymizerDecision ?? decrypted.anonymizerDecision ?? null,
+          geoCheckedAt: (linkedVote?.geoCheckedAt ?? decrypted.geoCheckedAt)
+            ? (linkedVote?.geoCheckedAt ?? decrypted.geoCheckedAt)!.toISOString()
+            : null,
+          hasVoted: Boolean(linkedVote),
+          voteId: linkedVote ? linkedVote._id.toString() : null,
+          voteStatus: derivedVoteStatus,
+          reviewStatus: derivedReviewStatus,
+          riskLevel: linkedVote?.riskLevel ?? null,
+          influencerName: linkedVote?.influencerNameSnapshot ?? null,
+          votedAt: linkedVote ? linkedVote.votedAt.toISOString() : null,
+        });
+      }
+
+      const total = filteredRows.length;
+      const start = (page - 1) * limit;
+      const pageItems = filteredRows.slice(start, start + limit);
+
+      res.json({
+        ok: true,
+        items: pageItems,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Authoritative Awards & Winners Leaderboard (MongoDB Influencer.awardCategory only)
   router.get('/awards/leaderboard', async (req, res, next) => {
     try {
@@ -1428,6 +1611,7 @@ export function createAdminRouter(
       const datasetSchema = z.enum([
         'participants',
         'voters',
+        'voter_profiles',
         'votes',
         'mediators',
         'codes',
@@ -1449,6 +1633,7 @@ export function createAdminRouter(
         adminId: req.staffUser!.id,
         ipHash: req.ipHash ?? null,
         res,
+        env,
       });
     } catch (err) {
       next(err);

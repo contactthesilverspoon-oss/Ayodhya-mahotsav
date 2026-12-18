@@ -32,6 +32,10 @@ interface DeviceRiskItem {
   ipDistinctAccounts24h: number;
   ipDistinctAccountsLifetime: number;
   installDistinctAccounts24h: number;
+  geoCountryCode?: string | null;
+  geoDecision?: 'allowed_in' | 'blocked_non_in' | 'blocked_unverified' | null;
+  anonymizerDecision?: 'clear' | 'detected' | 'unavailable' | null;
+  geoCheckedAt?: string | null;
   influencerId: string | null;
   influencerName: string | null;
   createdAt: string;
@@ -210,6 +214,30 @@ export function AdminDeviceRiskPage() {
                       <p>
                         Install: <strong>{rec.installDistinctAccounts24h}</strong> / 24h
                       </p>
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {rec.geoDecision ? (
+                          <StatusBadge
+                            status={rec.geoDecision}
+                            label={`Country: ${rec.geoCountryCode ?? '—'}`}
+                          />
+                        ) : (
+                          <span className="rounded-full border border-stone-200 bg-stone-50 px-2 py-0.5 text-[10px] text-[#75685D]">
+                            Geo: Not recorded
+                          </span>
+                        )}
+                        {rec.anonymizerDecision ? (
+                          <StatusBadge
+                            status={rec.anonymizerDecision}
+                            label={
+                              rec.anonymizerDecision === 'clear'
+                                ? 'VPN: Clear'
+                                : rec.anonymizerDecision === 'detected'
+                                  ? 'VPN: Flagged'
+                                  : 'VPN: Unavailable'
+                            }
+                          />
+                        ) : null}
+                      </div>
                       {rec.ipHashPrefix ? (
                         <p className="mt-0.5 font-mono text-[10px] text-[#75685D]">
                           {rec.ipHashPrefix}

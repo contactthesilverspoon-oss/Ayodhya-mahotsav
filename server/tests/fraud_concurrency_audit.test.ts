@@ -11,6 +11,7 @@ import {
   vi,
 } from 'vitest';
 import { createApp } from '../src/app.js';
+import { SyntheticIndiaGeoVerifier } from './helpers/geoTestFakes.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import {
   Admin,
@@ -30,8 +31,22 @@ import type {
   VerifiedGoogleIdentity,
 } from '../src/services/googleAuth.service.js';
 import type { TurnstileVerifier } from '../src/services/turnstile.service.js';
-import { reviewVoteDecision, submitVote } from '../src/services/vote.service.js';
+import {
+  reviewVoteDecision,
+  submitVote as rawSubmitVote,
+} from '../src/services/vote.service.js';
 import { hashPassword, hmacSha256 } from '../src/utils/crypto.js';
+import { seedVoterProfileForTest } from './helpers/voterProfileTestHelper.js';
+
+async function submitVote(params: Parameters<typeof rawSubmitVote>[0]) {
+  await seedVoterProfileForTest({
+    env: params.env,
+    sub: params.voter.sub,
+    fullName: params.voter.name,
+    email: params.voter.email,
+  });
+  return rawSubmitVote(params);
+}
 
 function buildEnv(mongoUri: string): AppEnv {
   return parseEnv({
@@ -209,6 +224,7 @@ describe('Adversarial Pre-Deployment Security & Concurrency Audit — IP Fraud C
             wasTampered: false,
           },
           turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
         })
       )
     );
@@ -258,6 +274,7 @@ describe('Adversarial Pre-Deployment Security & Concurrency Audit — IP Fraud C
     const app = createApp(env, {
       googleTokenVerifier: googleVerifier,
       turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
 
     // Trigger 9 votes on same install/IP path so votes #8 and #9 enter pending_review
@@ -281,6 +298,7 @@ describe('Adversarial Pre-Deployment Security & Concurrency Audit — IP Fraud C
             wasTampered: false,
           },
           turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
         })
       );
     }
@@ -403,6 +421,7 @@ describe('Adversarial Pre-Deployment Security & Concurrency Audit — IP Fraud C
     const app = createApp(env, {
       googleTokenVerifier: googleVerifier,
       turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
 
     // Legacy vote inserted directly without reviewStatus/riskLevel/ipHash
@@ -452,6 +471,7 @@ describe('Adversarial Pre-Deployment Security & Concurrency Audit — IP Fraud C
           wasTampered: false,
         },
         turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
       });
     }
     const pendingSwitchVote = await Vote.findOne({ reviewStatus: 'pending_review' }).lean();

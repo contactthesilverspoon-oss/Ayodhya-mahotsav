@@ -11,6 +11,8 @@ import {
 import { hashOptionalClientSignals } from '../src/services/deviceRisk.service.js';
 import { resolveEventVotingStatus } from '../src/services/event.service.js';
 import {
+  decryptJsonPii,
+  encryptJsonPii,
   generateRegistrationAccessCode,
   hashPassword,
   hmacSha256,
@@ -199,5 +201,34 @@ describe('Stage 2 Unit Tests — Crypto, Sanitization, Schedule, Auth Tokens & G
     expect(devCtx.status).toBe(200);
     const setCookies = devCtx.headers['set-cookie'] as unknown as string[] | undefined;
     expect(setCookies?.some((c) => c.startsWith('am_install_id='))).toBe(true);
+  });
+
+  it('encrypts and decrypts voter PII consistently with the same key and preserves decryptability of prior records', () => {
+    const prodKey =
+      '1f2e3d4c5b6a79887766554433221100fedcba98765432100123456789abcdef';
+    const aad = hmacSha256(testEnv.voterIdentityHmacSecret, 'sub-pii-compat-1');
+    const payload = {
+      fullName: 'Ananya Verma',
+      verifiedEmail: 'ananya.verma@gmail.com',
+      age: 24,
+      residentialAddress: '14 Civil Lines, Ayodhya, UP 224001',
+      phone: '+919876543210',
+    };
+
+    const envelope = encryptJsonPii(payload, prodKey, aad);
+    expect(decryptJsonPii<typeof payload>(envelope, prodKey, aad)).toEqual(payload);
+
+    // Wrong key or tampered AAD must fail authenticated decryption
+    const wrongKey =
+      'fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe';
+    expect(() => decryptJsonPii(envelope, wrongKey, aad)).toThrow();
+    expect(() => decryptJsonPii(envelope, prodKey, 'wrong-aad')).toThrow();
+
+    // Compatibility check: records encrypted under dev/prior key material remain decryptable
+    const legacyTestKey = 'voter-pii-encryption-key-min-32-chars-109';
+    const priorEnvelope = encryptJsonPii(payload, legacyTestKey, aad);
+    expect(decryptJsonPii<typeof payload>(priorEnvelope, legacyTestKey, aad)).toEqual(
+      payload
+    );
   });
 });

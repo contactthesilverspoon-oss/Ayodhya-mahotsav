@@ -16,6 +16,8 @@ import {
   it,
 } from 'vitest';
 import { createApp } from '../src/app.js';
+import { SyntheticIndiaGeoVerifier } from './helpers/geoTestFakes.js';
+import { seedVoterProfileForTest } from './helpers/voterProfileTestHelper.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import {
   Admin,
@@ -166,6 +168,14 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
       emailVerified: true,
     };
 
+    await seedVoterProfileForTest({
+      env,
+      sub: duplicateVoter.sub,
+      fullName: duplicateVoter.name,
+      email: duplicateVoter.email,
+      phone: '+919876543250',
+    });
+
     const attempts = await Promise.allSettled(
       Array.from({ length: 50 }, (_, idx) =>
         submitVote({
@@ -180,6 +190,7 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
             wasTampered: false,
           },
           turnstileVerifier: turnstileOk,
+          geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
         })
       )
     );
@@ -211,6 +222,18 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
     const hotInf = await seedParticipant('Hot Participant', 'hot-participant-s6');
     const turnstileOk: TurnstileVerifier = { verify: async () => true };
 
+    await Promise.all(
+      Array.from({ length: 100 }, (_, i) =>
+        seedVoterProfileForTest({
+          env,
+          sub: `synthetic-unique-sub-${i}`,
+          fullName: `Synthetic Unique ${i}`,
+          email: `unique.${i}@example.test`,
+          phone: `+91987654${String(1000 + i).slice(-4)}`,
+        })
+      )
+    );
+
     const results = await Promise.all(
       Array.from({ length: 100 }, (_, i) =>
         submitVote({
@@ -230,6 +253,7 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
             wasTampered: false,
           },
           turnstileVerifier: turnstileOk,
+          geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
         })
       )
     );
@@ -264,6 +288,7 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
         remoteIp: '198.51.100.1',
         installContext: { installId: 'g-1', wasMissing: false, wasTampered: false },
         turnstileVerifier: badTurnstile,
+        geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
       })
     ).rejects.toMatchObject({ statusCode: 403, code: 'TURNSTILE_VERIFICATION_FAILED' });
 
@@ -277,6 +302,7 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
         remoteIp: '198.51.100.1',
         installContext: { installId: 'g-1', wasMissing: false, wasTampered: false },
         turnstileVerifier: goodTurnstile,
+        geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
       })
     ).rejects.toMatchObject({ statusCode: 403, code: 'EVENT_PAUSED' });
 
@@ -291,6 +317,7 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
         remoteIp: '198.51.100.1',
         installContext: { installId: 'g-1', wasMissing: false, wasTampered: false },
         turnstileVerifier: goodTurnstile,
+        geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
       })
     ).rejects.toMatchObject({ statusCode: 403, code: 'INFLUENCER_NOT_APPROVED' });
 
@@ -480,6 +507,13 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
       });
 
       const inf = await seedParticipant('Archive Creator', 'archive-creator-s6');
+      await seedVoterProfileForTest({
+        env,
+        sub: 'archive-voter-sub-1',
+        fullName: 'Archive Test Voter',
+        email: 'archive.voter@example.test',
+        phone: '+919876543251',
+      });
       await submitVote({
         env,
         voter: {
@@ -493,6 +527,7 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
         remoteIp: '203.0.113.88',
         installContext: { installId: 'arch-1', wasMissing: false, wasTampered: false },
         turnstileVerifier: { verify: async () => true },
+        geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
       });
 
       const app = createApp(env, {
@@ -579,6 +614,8 @@ describe('Stage 6 — Vote Concurrency, Security Hardening & Durable Archive Sto
     const prodEnv = buildTestEnv(mongoUri, {
       NODE_ENV: 'production',
       CLIENT_ORIGIN: 'https://ayodhya-mahotsav.netlify.app',
+      VOTER_PII_ENCRYPTION_KEY:
+        '1f2e3d4c5b6a79887766554433221100fedcba98765432100123456789abcdef',
       GOOGLE_CLIENT_ID: 'test-google-client-id.apps.googleusercontent.com',
       TURNSTILE_SECRET_KEY: 'test-turnstile-secret-min-length',
       CLOUDINARY_CLOUD_NAME: 'testcloud',

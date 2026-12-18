@@ -10,6 +10,7 @@ import {
   it,
 } from 'vitest';
 import { createApp } from '../src/app.js';
+import { SyntheticIndiaGeoVerifier } from './helpers/geoTestFakes.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import {
   Admin,
@@ -143,6 +144,7 @@ describe('Stage 3 — Admin, Mediator & Creator Management Integration Tests', (
     return createApp(env, {
       googleTokenVerifier: syntheticGoogleVerifier,
       turnstileVerifier: syntheticTurnstileVerifier,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
   }
 
@@ -329,6 +331,17 @@ describe('Stage 3 — Admin, Mediator & Creator Management Integration Tests', (
 
     expect((await voterAgent.get('/api/admin/overview')).status).toBe(401);
     expect((await voterAgent.get('/api/staff/codes')).status).toBe(401);
+
+    await voterAgent
+      .post('/api/voter/profile')
+      .set('X-CSRF-Token', voterCsrf)
+      .send({
+        fullName: 'Stage3 Test Voter',
+        age: 29,
+        residentialAddress: '9 Naya Ghat, Ayodhya, UP 224001',
+        phone: '+919876543214',
+      })
+      .expect(201);
 
     const voteRes = await voterAgent
       .post('/api/votes')

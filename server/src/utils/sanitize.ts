@@ -48,6 +48,22 @@ export function normalizePhone(phone: string): string {
   return `+${digits}`;
 }
 
+/**
+ * Strictly validates an Indian mobile/phone number (`+91XXXXXXXXXX` or `0XXXXXXXXXX` or `XXXXXXXXXX`
+ * where subscriber number is 10 digits starting with 6, 7, 8, or 9) and returns canonical `+91XXXXXXXXXX`.
+ */
+export function parseAndValidateIndianPhone(rawPhone: string): string | null {
+  if (typeof rawPhone !== 'string') {
+    return null;
+  }
+  const stripped = rawPhone.trim().replace(/[\s\-().]+/g, '');
+  const match = /^(?:\+91|91|0)?([6-9]\d{9})$/.exec(stripped);
+  if (!match) {
+    return null;
+  }
+  return `+91${match[1]!}`;
+}
+
 export function normalizeInstagramUrl(rawUrl: string): string {
   const url = new URL(rawUrl.trim());
   const hostname = url.hostname.toLowerCase();

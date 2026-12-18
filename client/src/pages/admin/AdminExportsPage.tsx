@@ -18,6 +18,7 @@ import {
 type DatasetOption =
   | 'participants'
   | 'leaderboard'
+  | 'voter_profiles'
   | 'voters'
   | 'votes'
   | 'mediators'
@@ -272,6 +273,7 @@ export function AdminExportsPage() {
               <option value="participants">Participants</option>
               <option value="codes">Registration Access Codes</option>
               <option value="leaderboard">Awards &amp; Winners Leaderboard</option>
+              <option value="voter_profiles">Voter Information Profiles (Admin PII)</option>
               <option value="voters">Voter Identity Ledger (Protected Prefix)</option>
               <option value="votes">Vote Records</option>
               <option value="audit_logs">Audit Logs</option>

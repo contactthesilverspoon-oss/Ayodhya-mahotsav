@@ -14,6 +14,10 @@ import {
   TURNSTILE_SCRIPT_URL,
   loadExternalScript,
 } from '../../lib/externalScripts';
+import {
+  validateVoterInfoForm,
+  type VoterInfoFieldName,
+} from '../../lib/voterValidation';
 
 interface PublicParticipant {
   slug: string;
@@ -33,12 +37,33 @@ interface PublicEventState {
   pauseReason: string | null;
 }
 
+interface SavedVoterProfile {
+  fullName: string;
+  verifiedEmail: string;
+  age: number;
+  residentialAddress: string;
+  phone: string;
+  submittedAt: string;
+}
+
 interface VoterSession {
   name: string;
   email: string;
   hasVoted: boolean;
   votedAt: string | null;
   voteReviewStatus?: 'approved' | 'pending_review' | 'rejected' | null;
+  hasProfile?: boolean;
+  profile?: SavedVoterProfile | null;
+}
+
+interface VoterGeoPrecheck {
+  votingAllowed: boolean;
+  code:
+    | 'OK'
+    | 'VOTING_COUNTRY_NOT_ALLOWED'
+    | 'VOTING_ANONYMIZER_NOT_ALLOWED'
+    | 'VOTING_LOCATION_UNVERIFIED';
+  message: string;
 }
 
 function collectCoarseClientSignals() {
@@ -62,8 +87,18 @@ export function VotePage() {
   const [profileError, setProfileError] = useState<string | null>(null);
 
   const [voter, setVoter] = useState<VoterSession | null>(null);
+  const [geoStatus, setGeoStatus] = useState<VoterGeoPrecheck | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [verifyingGoogle, setVerifyingGoogle] = useState(false);
+
+  const [fullNameInput, setFullNameInput] = useState('');
+  const [ageInput, setAgeInput] = useState('');
+  const [addressInput, setAddressInput] = useState('');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [touchedFields, setTouchedFields] = useState<
+    Partial<Record<VoterInfoFieldName, boolean>>
+  >({});
+  const [submitAttempted, setSubmitAttempted] = useState(false);
 
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileError, setTurnstileError] = useState<string | null>(null);
@@ -91,7 +126,7 @@ export function VotePage() {
     setLoadingProfile(true);
     setProfileError(null);
     try {
-      const [profileRes, voterRes] = await Promise.all([
+      const [profileRes, voterRes, deviceContextRes] = await Promise.all([
         apiClient.get<{
           ok: boolean;
           influencer: PublicParticipant;
@@ -100,13 +135,25 @@ export function VotePage() {
         apiClient.get<{ ok: boolean; voter: VoterSession }>('/auth/voter/me', {
           validateStatus: (s) => s === 200 || s === 401,
         }),
-        apiClient.get('/voter/device-context').catch(() => null),
+        apiClient
+          .get<{ ok: boolean; geo?: VoterGeoPrecheck }>('/voter/device-context')
+          .catch(() => null),
       ]);
 
       setParticipant(profileRes.data.influencer);
       setEventState(profileRes.data.event);
+      setGeoStatus(deviceContextRes?.data?.geo ?? null);
       if (voterRes.status === 200 && voterRes.data.voter) {
-        setVoter(voterRes.data.voter);
+        const loadedVoter = voterRes.data.voter;
+        setVoter(loadedVoter);
+        if (loadedVoter.profile) {
+          setFullNameInput(loadedVoter.profile.fullName);
+          setAgeInput(String(loadedVoter.profile.age));
+          setAddressInput(loadedVoter.profile.residentialAddress);
+          setPhoneInput(loadedVoter.profile.phone);
+        } else {
+          setFullNameInput((prev) => prev || loadedVoter.name);
+        }
       } else {
         setVoter(null);
       }
@@ -129,6 +176,7 @@ export function VotePage() {
     if (
       !participant ||
       eventState?.votingStatus !== 'active' ||
+      (geoStatus && !geoStatus.votingAllowed) ||
       voter ||
       !clientEnv.googleClientId ||
       !googleBtnRef.current
@@ -151,7 +199,22 @@ export function VotePage() {
                 ok: boolean;
                 voter: VoterSession;
               }>('/auth/google/verify', { idToken: resp.credential });
-              setVoter(verifyRes.data.voter);
+              const signedInVoter = verifyRes.data.voter;
+              setVoter(signedInVoter);
+              setTouchedFields({});
+              setSubmitAttempted(false);
+              setVoteError(null);
+              if (signedInVoter.profile) {
+                setFullNameInput(signedInVoter.profile.fullName);
+                setAgeInput(String(signedInVoter.profile.age));
+                setAddressInput(signedInVoter.profile.residentialAddress);
+                setPhoneInput(signedInVoter.profile.phone);
+              } else {
+                setFullNameInput(signedInVoter.name);
+                setAgeInput('');
+                setAddressInput('');
+                setPhoneInput('');
+              }
             } catch (err) {
               setAuthError(getApiErrorMessage(err, 'Google sign-in verification failed.'));
             } finally {
@@ -176,13 +239,14 @@ export function VotePage() {
     return () => {
       cancelled = true;
     };
-  }, [participant, eventState?.votingStatus, voter]);
+  }, [participant, eventState?.votingStatus, geoStatus, voter]);
 
   // Mount Cloudflare Turnstile widget when voter is signed in and has not voted yet.
   useEffect(() => {
     if (
       !participant ||
       eventState?.votingStatus !== 'active' ||
+      (geoStatus && !geoStatus.votingAllowed) ||
       !voter ||
       voter.hasVoted ||
       voteSuccess ||
@@ -222,15 +286,86 @@ export function VotePage() {
     return () => {
       cancelled = true;
     };
-  }, [participant, eventState?.votingStatus, voter, voteSuccess]);
+  }, [participant, eventState?.votingStatus, geoStatus, voter, voteSuccess]);
+
+  const voterFormValidation = validateVoterInfoForm({
+    fullName: fullNameInput,
+    verifiedEmail: voter?.email ?? '',
+    age: ageInput,
+    residentialAddress: addressInput,
+    phone: phoneInput,
+  });
+
+  const markTouched = (field: VoterInfoFieldName) => {
+    setTouchedFields((prev) => ({ ...prev, [field]: true }));
+  };
 
   const handleVoteSubmit = async () => {
     if (!participant || !voter || !turnstileToken || submittingVote) return;
 
-    setSubmittingVote(true);
+    setSubmitAttempted(true);
     setVoteError(null);
 
+    if (!voter.hasProfile && !voterFormValidation.valid) {
+      setVoteError(
+        'Please complete all mandatory voter information fields accurately before casting your vote.'
+      );
+      return;
+    }
+
+    setSubmittingVote(true);
+
     try {
+      if (!voter.hasProfile) {
+        try {
+          const profileRes = await apiClient.post<{
+            ok: boolean;
+            profile: SavedVoterProfile;
+          }>('/voter/profile', {
+            fullName: voterFormValidation.normalized.fullName,
+            email: voter.email,
+            age: voterFormValidation.normalized.age,
+            residentialAddress: voterFormValidation.normalized.residentialAddress,
+            phone: voterFormValidation.normalized.phone,
+          });
+
+          setVoter((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  name: profileRes.data.profile.fullName,
+                  hasProfile: true,
+                  profile: profileRes.data.profile,
+                }
+              : prev
+          );
+        } catch (profileErr) {
+          const profileCode = getApiErrorCode(profileErr);
+          if (profileCode === 'VOTER_PROFILE_ALREADY_EXISTS') {
+            const existingRes = await apiClient.get<{
+              ok: boolean;
+              hasProfile: boolean;
+              profile: SavedVoterProfile | null;
+            }>('/voter/profile');
+            if (existingRes.data.hasProfile && existingRes.data.profile) {
+              setVoter((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      hasProfile: true,
+                      profile: existingRes.data.profile,
+                    }
+                  : prev
+              );
+            } else {
+              throw profileErr;
+            }
+          } else {
+            throw profileErr;
+          }
+        }
+      }
+
       // Target participant is strictly bound to URL :slug; never user-selectable.
       const res = await apiClient.post<{
         ok: boolean;
@@ -269,6 +404,31 @@ export function VotePage() {
       const code = getApiErrorCode(err);
       if (code === 'ALREADY_VOTED') {
         setVoter((prev) => (prev ? { ...prev, hasVoted: true } : prev));
+      } else if (code === 'VOTER_PROFILE_REQUIRED') {
+        setVoter((prev) =>
+          prev ? { ...prev, hasProfile: false, profile: null } : prev
+        );
+        setVoteError(
+          getApiErrorMessage(
+            err,
+            'Please complete all mandatory voter details before casting your vote.'
+          )
+        );
+      } else if (
+        code === 'VOTING_COUNTRY_NOT_ALLOWED' ||
+        code === 'VOTING_ANONYMIZER_NOT_ALLOWED' ||
+        code === 'VOTING_LOCATION_UNVERIFIED'
+      ) {
+        const message = getApiErrorMessage(
+          err,
+          'Voting is unavailable from your current network connection.'
+        );
+        setGeoStatus({
+          votingAllowed: false,
+          code,
+          message,
+        });
+        setVoteError(message);
       } else if (
         code === 'EVENT_PAUSED' ||
         code === 'EVENT_CLOSED' ||
@@ -292,6 +452,12 @@ export function VotePage() {
   const handleVoterLogout = async () => {
     await apiClient.post('/auth/voter/logout', {});
     setVoter(null);
+    setFullNameInput('');
+    setAgeInput('');
+    setAddressInput('');
+    setPhoneInput('');
+    setTouchedFields({});
+    setSubmitAttempted(false);
     setTurnstileToken(null);
     setVoteError(null);
   };
@@ -453,6 +619,47 @@ export function VotePage() {
                     Sign Out
                   </button>
                 </div>
+              ) : geoStatus && !geoStatus.votingAllowed ? (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[#B4431F]/40 bg-red-50/70 p-5 text-center"
+                >
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#8E3012]">
+                    {geoStatus.code === 'VOTING_COUNTRY_NOT_ALLOWED'
+                      ? 'Voting Restricted to India'
+                      : geoStatus.code === 'VOTING_ANONYMIZER_NOT_ALLOWED'
+                        ? 'Direct Connection Required'
+                        : 'Location Verification Needed'}
+                  </p>
+                  <h2 className="mt-1 font-display text-2xl font-bold text-[#1F1A17]">
+                    {geoStatus.code === 'VOTING_COUNTRY_NOT_ALLOWED'
+                      ? 'Outside Eligible Region'
+                      : geoStatus.code === 'VOTING_ANONYMIZER_NOT_ALLOWED'
+                        ? 'VPN or Proxy Detected'
+                        : 'Unable to Verify Region'}
+                  </h2>
+                  <p className="mt-2 text-sm leading-relaxed text-[#4A4039]">
+                    {geoStatus.message}
+                  </p>
+                  <div className="mt-4 flex flex-wrap justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void loadInitialData()}
+                      className="rounded-md border border-[#E5D8C0] bg-white px-4 py-2 text-xs font-semibold text-[#1F1A17] hover:border-[#B4431F]"
+                    >
+                      Retry Verification
+                    </button>
+                    {voter ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleVoterLogout()}
+                        className="rounded-md border border-[#E5D8C0] bg-white px-4 py-2 text-xs font-semibold text-[#75685D] hover:text-[#1F1A17]"
+                      >
+                        Switch Account
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
               ) : !voter ? (
                 <div className="space-y-4 text-center">
                   <p className="text-sm text-[#4A4039]">
@@ -505,6 +712,217 @@ export function VotePage() {
                     </button>
                   </div>
 
+                  {voter.hasProfile && voter.profile ? (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold uppercase tracking-wider text-emerald-900">
+                          Mandatory Voter Details Verified
+                        </p>
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                          Saved
+                        </span>
+                      </div>
+                      <dl className="mt-3 grid gap-2 text-[#4A4039] sm:grid-cols-2">
+                        <div>
+                          <dt className="text-[10px] uppercase tracking-wider text-[#75685D]">
+                            Full Name
+                          </dt>
+                          <dd className="font-semibold text-[#1F1A17]">
+                            {voter.profile.fullName}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10px] uppercase tracking-wider text-[#75685D]">
+                            Verified Email
+                          </dt>
+                          <dd className="truncate font-medium text-[#1F1A17]">
+                            {voter.profile.verifiedEmail}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10px] uppercase tracking-wider text-[#75685D]">
+                            Age
+                          </dt>
+                          <dd className="font-medium text-[#1F1A17]">
+                            {voter.profile.age} years
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[10px] uppercase tracking-wider text-[#75685D]">
+                            Phone Number
+                          </dt>
+                          <dd className="font-medium text-[#1F1A17]">
+                            {voter.profile.phone}
+                          </dd>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <dt className="text-[10px] uppercase tracking-wider text-[#75685D]">
+                            Full Residential Address
+                          </dt>
+                          <dd className="font-medium text-[#1F1A17]">
+                            {voter.profile.residentialAddress}
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
+                  ) : (
+                    <div className="space-y-4 rounded-xl border border-[#E5D8C0] bg-[#FAF6EE]/60 p-4 sm:p-5">
+                      <div>
+                        <p className="text-xs font-semibold uppercase tracking-wider text-[#B4431F]">
+                          Required Step Before Voting
+                        </p>
+                        <h2 className="mt-0.5 font-display text-xl font-bold text-[#1F1A17]">
+                          Mandatory Voter Information
+                        </h2>
+                        <p className="mt-1 text-xs leading-relaxed text-[#5A4F46]">
+                          All five fields are mandatory. Your verified Google account email
+                          is locked automatically.
+                        </p>
+                      </div>
+
+                      <div className="grid gap-3.5 sm:grid-cols-2">
+                        <div className="sm:col-span-2">
+                          <label
+                            htmlFor="voter-full-name"
+                            className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                          >
+                            Full Name <span className="text-[#B4431F]">*</span>
+                          </label>
+                          <input
+                            id="voter-full-name"
+                            type="text"
+                            required
+                            value={fullNameInput}
+                            disabled={submittingVote}
+                            onBlur={() => markTouched('fullName')}
+                            onChange={(e) => setFullNameInput(e.target.value)}
+                            placeholder="Enter your full legal name"
+                            className="mt-1 w-full rounded-lg border border-[#E5D8C0] bg-white px-3 py-2.5 text-sm text-[#1F1A17] focus:border-[#B4431F] focus:outline-none"
+                          />
+                          {(touchedFields.fullName || submitAttempted) &&
+                          voterFormValidation.errors.fullName ? (
+                            <p className="mt-1 text-xs font-medium text-[#8E3012]">
+                              {voterFormValidation.errors.fullName}
+                            </p>
+                          ) : null}
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <label
+                              htmlFor="voter-verified-email"
+                              className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                            >
+                              Verified Email Address <span className="text-[#B4431F]">*</span>
+                            </label>
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-800">
+                              Read-Only · Google Verified
+                            </span>
+                          </div>
+                          <input
+                            id="voter-verified-email"
+                            type="email"
+                            readOnly
+                            value={voter.email}
+                            aria-readonly="true"
+                            className="mt-1 w-full cursor-not-allowed rounded-lg border border-[#E5D8C0] bg-[#F3ECDE]/70 px-3 py-2.5 text-sm text-[#4A4039] focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="voter-age"
+                            className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                          >
+                            Age (18+) <span className="text-[#B4431F]">*</span>
+                          </label>
+                          <input
+                            id="voter-age"
+                            type="text"
+                            inputMode="numeric"
+                            required
+                            value={ageInput}
+                            disabled={submittingVote}
+                            onBlur={() => markTouched('age')}
+                            onChange={(e) => setAgeInput(e.target.value)}
+                            placeholder="18 or above"
+                            className="mt-1 w-full rounded-lg border border-[#E5D8C0] bg-white px-3 py-2.5 text-sm text-[#1F1A17] focus:border-[#B4431F] focus:outline-none"
+                          />
+                          {(touchedFields.age || submitAttempted) &&
+                          voterFormValidation.errors.age ? (
+                            <p className="mt-1 text-xs font-medium text-[#8E3012]">
+                              {voterFormValidation.errors.age}
+                            </p>
+                          ) : null}
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="voter-phone"
+                            className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                          >
+                            Indian Phone Number <span className="text-[#B4431F]">*</span>
+                          </label>
+                          <input
+                            id="voter-phone"
+                            type="tel"
+                            required
+                            value={phoneInput}
+                            disabled={submittingVote}
+                            onBlur={() => markTouched('phone')}
+                            onChange={(e) => setPhoneInput(e.target.value)}
+                            placeholder="+91 98765 43210"
+                            className="mt-1 w-full rounded-lg border border-[#E5D8C0] bg-white px-3 py-2.5 text-sm text-[#1F1A17] focus:border-[#B4431F] focus:outline-none"
+                          />
+                          {(touchedFields.phone || submitAttempted) &&
+                          voterFormValidation.errors.phone ? (
+                            <p className="mt-1 text-xs font-medium text-[#8E3012]">
+                              {voterFormValidation.errors.phone}
+                            </p>
+                          ) : null}
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <label
+                            htmlFor="voter-address"
+                            className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+                          >
+                            Full Residential Address <span className="text-[#B4431F]">*</span>
+                          </label>
+                          <textarea
+                            id="voter-address"
+                            rows={3}
+                            required
+                            value={addressInput}
+                            disabled={submittingVote}
+                            onBlur={() => markTouched('residentialAddress')}
+                            onChange={(e) => setAddressInput(e.target.value)}
+                            placeholder="House/Flat No., Street, Locality, City, State & PIN Code"
+                            className="mt-1 w-full rounded-lg border border-[#E5D8C0] bg-white px-3 py-2 text-sm text-[#1F1A17] focus:border-[#B4431F] focus:outline-none"
+                          />
+                          {(touchedFields.residentialAddress || submitAttempted) &&
+                          voterFormValidation.errors.residentialAddress ? (
+                            <p className="mt-1 text-xs font-medium text-[#8E3012]">
+                              {voterFormValidation.errors.residentialAddress}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div
+                        role="note"
+                        className="rounded-lg border border-[#E5D8C0] bg-white px-3.5 py-2.5 text-[11px] leading-relaxed text-[#5A4F46]"
+                      >
+                        <strong className="text-[#1F1A17]">Voter Privacy Notice:</strong>{' '}
+                        Your age, Indian phone number, residential address, and verified identity
+                        are collected solely to verify adult voter eligibility and protect the
+                        integrity of Ayodhya Mahotsav public polling. Your personal information is
+                        stored encrypted, restricted strictly to authorized event administrators,
+                        and never published on public pages or leaderboards.
+                      </div>
+                    </div>
+                  )}
+
                   {voteError ? (
                     <div
                       role="alert"
@@ -529,21 +947,27 @@ export function VotePage() {
 
                   <button
                     type="button"
-                    disabled={submittingVote || !turnstileToken}
+                    disabled={
+                      submittingVote ||
+                      !turnstileToken ||
+                      (!voter.hasProfile && !voterFormValidation.valid)
+                    }
                     onClick={() => void handleVoteSubmit()}
                     className="w-full rounded-lg bg-[#B4431F] px-4 py-3.5 text-xs font-semibold uppercase tracking-[0.14em] text-[#FAF6EE] hover:bg-[#8E3012] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {submittingVote
-                      ? 'Submitting Vote...'
-                      : `Cast Vote for ${participant.fullName}`}
+                      ? 'Submitting Verified Details & Vote...'
+                      : !voter.hasProfile && !voterFormValidation.valid
+                        ? 'Complete All Mandatory Fields to Vote'
+                        : `Cast Vote for ${participant.fullName}`}
                   </button>
                 </div>
               )}
 
               <p className="border-t border-[#E5D8C0] pt-4 text-center text-[11px] leading-relaxed text-[#75685D]">
                 One vote per Google account across {eventState.eventName} (18 Dec 2026 – 6
-                Jan 2027, Asia/Kolkata). Protected by Turnstile bot checks and probabilistic
-                anti-abuse signals.
+                Jan 2027, Asia/Kolkata), limited to eligible voters in India. Protected by
+                Turnstile bot checks and anti-abuse safeguards.
               </p>
             </div>
           </article>

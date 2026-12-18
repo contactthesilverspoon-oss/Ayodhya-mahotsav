@@ -11,6 +11,7 @@ import {
   it,
 } from 'vitest';
 import { createApp } from '../src/app.js';
+import { SyntheticIndiaGeoVerifier } from './helpers/geoTestFakes.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import {
   Admin,
@@ -30,8 +31,19 @@ import type {
   VerifiedGoogleIdentity,
 } from '../src/services/googleAuth.service.js';
 import type { TurnstileVerifier } from '../src/services/turnstile.service.js';
-import { submitVote } from '../src/services/vote.service.js';
+import { submitVote as rawSubmitVote } from '../src/services/vote.service.js';
 import { hashPassword, hmacSha256, normalizeIpAddress } from '../src/utils/crypto.js';
+import { seedVoterProfileForTest } from './helpers/voterProfileTestHelper.js';
+
+async function submitVote(params: Parameters<typeof rawSubmitVote>[0]) {
+  await seedVoterProfileForTest({
+    env: params.env,
+    sub: params.voter.sub,
+    fullName: params.voter.name,
+    email: params.voter.email,
+  });
+  return rawSubmitVote(params);
+}
 
 function buildEnv(
   mongoUri: string,
@@ -214,6 +226,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
         remoteIp: ips[i - 1]!,
         installContext: { installId: `inst-norm-${i}`, wasMissing: false, wasTampered: false },
         turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
       });
       expect(res.riskLevel).toBe('normal');
       expect(res.reviewStatus).toBe('approved');
@@ -240,6 +253,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
         remoteIp: '2001:0DB8:0000:0000::0001',
         installContext: { installId: `inst-shared-wifi-${i}`, wasMissing: false, wasTampered: false },
         turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
       });
       results.push(res);
     }
@@ -267,6 +281,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
     const app = createApp(env, {
       googleTokenVerifier: dynamicGoogleVerifier,
       turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
 
     const castVotes = [];
@@ -279,6 +294,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
         remoteIp: '198.51.100.77',
         installContext: { installId: `inst-ten-${i}`, wasMissing: false, wasTampered: false },
         turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
       });
       castVotes.push(res);
     }
@@ -302,6 +318,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
         remoteIp: '198.51.100.77',
         installContext: { installId: `inst-ten-${i}`, wasMissing: false, wasTampered: false },
         turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
       });
       if (i === 16) {
         expect(res.riskLevel).toBe('critical');
@@ -324,6 +341,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
         remoteIp: '203.0.113.222',
         installContext: { installId: 'inst-other-device', wasMissing: false, wasTampered: false },
         turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
       })
     ).rejects.toMatchObject({ statusCode: 409, code: 'ALREADY_VOTED' });
 
@@ -454,6 +472,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
       remoteIp: '198.51.100.1',
       installContext: sharedInstall,
       turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
     expect(v1.riskLevel).toBe('normal');
     expect(v1.reviewStatus).toBe('approved');
@@ -466,6 +485,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
       remoteIp: '198.51.100.2',
       installContext: sharedInstall,
       turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
     expect(v2.riskLevel).toBe('suspicious');
     const doc2 = await Vote.findById(v2.voteId).lean();
@@ -480,6 +500,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
       remoteIp: '198.51.100.3',
       installContext: sharedInstall,
       turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
     expect(v3.riskLevel).toBe('high_risk');
     expect(v3.reviewStatus).toBe('pending_review');
@@ -504,6 +525,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
       remoteIp: '198.51.100.11',
       installContext: { installId: 'alice-phone', wasMissing: false, wasTampered: false },
       turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
 
     // Different IP & different device, same Google sub -> strictly blocked 409 ALREADY_VOTED
@@ -516,6 +538,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
         remoteIp: '203.0.113.88',
         installContext: { installId: 'alice-laptop', wasMissing: false, wasTampered: false },
         turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
       })
     ).rejects.toMatchObject({ statusCode: 409, code: 'ALREADY_VOTED' });
 
@@ -534,6 +557,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
             wasTampered: false,
           },
           turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
         })
       )
     );
@@ -561,6 +585,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
     const app = createApp(env, {
       googleTokenVerifier: dynamicGoogleVerifier,
       turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
 
     const forgedJwt = jwt.sign(
@@ -582,6 +607,20 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
         .set('X-Nf-Client-Connection-Ip', `203.0.113.${i}`)
         .send({ idToken: `spoof-voter-${i}` })
         .expect(200);
+
+      await voterAgent
+        .post('/api/voter/profile')
+        .set('X-CSRF-Token', csrf)
+        .set('X-Forwarded-For', `198.51.100.${i}, 127.0.0.1`)
+        .set('X-Nf-Sign', forgedJwt)
+        .set('X-Nf-Client-Connection-Ip', `203.0.113.${i}`)
+        .send({
+          fullName: `Spoof Voter ${i}`,
+          age: 24 + i,
+          residentialAddress: `${i} Spoof Guard Lane, Ayodhya, UP 224001`,
+          phone: `+91987654390${i}`,
+        })
+        .expect(201);
 
       const vRes = await voterAgent
         .post('/api/votes')
@@ -686,6 +725,7 @@ describe('Smart Zero-Cost IP & Installation Voting Fraud Control', () => {
       remoteIp: targetIp,
       installContext: { installId: 'new-inst-today', wasMissing: false, wasTampered: false },
       turnstileVerifier: turnstileOk,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
     const savedFresh = await Vote.findById(freshVote.voteId).lean();
     expect(savedFresh!.ipDistinctAccounts24h).toBe(1);

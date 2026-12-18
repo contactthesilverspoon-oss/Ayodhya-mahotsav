@@ -3,6 +3,12 @@ import express from 'express';
 import type { Express } from 'express';
 import type { AppEnv } from './config/env.js';
 import type { ArchiveStorageDriver } from './services/archiveStorage.service.js';
+import {
+  createAnonymizerDetector,
+  createGeoCountryVerifier,
+  type AnonymizerDetector,
+  type GeoCountryVerifier,
+} from './services/geoLocation.service.js';
 import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import {
   createBaseApiLimiter,
@@ -26,6 +32,8 @@ export interface AppDependencies {
   googleTokenVerifier?: GoogleTokenVerifier;
   turnstileVerifier?: TurnstileVerifier;
   archiveStorageDriver?: ArchiveStorageDriver;
+  geoCountryVerifier?: GeoCountryVerifier;
+  anonymizerDetector?: AnonymizerDetector;
 }
 
 export function createApp(env: AppEnv, deps: AppDependencies = {}): Express {
@@ -48,12 +56,18 @@ export function createApp(env: AppEnv, deps: AppDependencies = {}): Express {
     deps.googleTokenVerifier ?? new LiveGoogleTokenVerifier(env);
   const turnstileVerifier =
     deps.turnstileVerifier ?? new CloudflareTurnstileVerifier(env.turnstileSecretKey);
+  const geoCountryVerifier =
+    deps.geoCountryVerifier ?? createGeoCountryVerifier(env);
+  const anonymizerDetector =
+    deps.anonymizerDetector ?? createAnonymizerDetector(env);
 
   app.use(
     '/api',
     createApiRouter(env, {
       googleTokenVerifier,
       turnstileVerifier,
+      geoCountryVerifier,
+      anonymizerDetector,
       archiveStorageDriver: deps.archiveStorageDriver,
     })
   );

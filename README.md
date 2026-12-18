@@ -58,7 +58,11 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ### Backend (`server/.env` — Render)
 - **Database:** `MONGODB_URI` (Atlas Replica Set URI required for ACID multi-document transactions), `MONGODB_DB_NAME` (`ayodhya_mahotsav`)
 - **CORS / Hosting:** `CLIENT_ORIGIN` (comma-separated Netlify origin(s), no trailing slash), `TRUST_PROXY=1`, `PORT=5000`, `NODE_ENV=production`
-- **Optional Signed Netlify Proxy Secret:** `NETLIFY_PROXY_SECRET` (only used when matching `signed = "NETLIFY_PROXY_SECRET"` is configured on Netlify Runtime so Express cryptographically verifies `x-nf-sign` HS256 JWTs before trusting `x-nf-client-connection-ip`; without this, Express uses strictly hop-bounded `req.ip`)
+- **Optional Signed Netlify Proxy Secret:** `NETLIFY_PROXY_SECRET` (must match Netlify Runtime env for `signed = "NETLIFY_PROXY_SECRET"` in `client/netlify.toml` so Express cryptographically verifies `x-nf-sign` HS256 JWTs before trusting `x-nf-client-connection-ip`; without this, Express uses strictly hop-bounded `req.ip`)
+- **India-Only Geo-Restriction & Server-Side Anonymizer Detection (MaxMind GeoLite2):**
+  - `MAXMIND_ACCOUNT_ID`, `MAXMIND_LICENSE_KEY` (free MaxMind GeoLite2 license credentials used server-side during build by `npm run geoip:update` / `npm run build:render`)
+  - `GEOLITE2_COUNTRY_DB_PATH` (default `./data/GeoLite2-Country.mmdb`; voting strictly fails closed unless a readable Country MMDB is present and resolves public visitor IP to `IN`)
+  - Optional local anonymizer feeds: `ANONYMIZER_MMDB_PATH`, `ANONYMIZER_BLOCKLIST_PATH` (reports `anonymizerDecision: "unavailable"` honestly when unconfigured while still enforcing India country verification)
 - **Cryptographic Secrets (>= 32 chars each):**
   - `STAFF_JWT_SECRET`, `VOTER_JWT_SECRET`, `COOKIE_SECRET`, `CSRF_SECRET`
   - `VOTER_IDENTITY_HMAC_SECRET`, `ACCESS_CODE_HMAC_SECRET`, `DEVICE_HMAC_SECRET`, `IP_HASH_SALT`
@@ -94,10 +98,10 @@ npm run dev            # Development server on http://localhost:5000
 ```
 
 #### Render Production Deployment Settings (`server/`)
-When deploying on Render with `NODE_ENV=production` set in environment variables, `npm install` omits `devDependencies` (`typescript` and `@types/*`) unless `--include=dev` is passed during build:
+When deploying on Render with `NODE_ENV=production` set in environment variables, `npm install` omits `devDependencies` (`typescript`, `tsx`, and `@types/*`) unless `--include=dev` is passed during build, and GeoLite2 Country DB must be provisioned and verified before `npm start`:
 - **Root Directory:** `server`
-- **Build Command:** `npm ci --include=dev && npm run build` (or `npm install --include=dev && npm run build`)
-- **Start Command:** `npm start` (`node dist/server.js`)
+- **Build Command:** `npm ci --include=dev && npm run build:render` (equivalent to `npm ci --include=dev && npm run build && npm run geoip:update && npm run geoip:verify`)
+- **Start Command:** `npm start` (`node dist/server.js` — refuses production startup cleanly if `GeoLite2-Country.mmdb` is missing or unreadable)
 - **Health Check Path:** `/api/health`
 
 ### Frontend (`client/`)

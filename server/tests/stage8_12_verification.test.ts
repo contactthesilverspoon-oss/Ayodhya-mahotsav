@@ -17,6 +17,8 @@ import {
   it,
 } from 'vitest';
 import { createApp } from '../src/app.js';
+import { SyntheticIndiaGeoVerifier } from './helpers/geoTestFakes.js';
+import { seedVoterProfileForTest } from './helpers/voterProfileTestHelper.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import {
   Admin,
@@ -209,6 +211,7 @@ describe('Stages 8, 9 & 12 — End-to-End, Security, Proxy Rate-Limit & Boundary
         },
       } satisfies GoogleTokenVerifier,
       turnstileVerifier: { verify: async () => true },
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
 
     const statusRes = await request(app).get('/api/event/status').expect(200);
@@ -258,6 +261,7 @@ describe('Stages 8, 9 & 12 — End-to-End, Security, Proxy Rate-Limit & Boundary
     const app = createApp(env, {
       googleTokenVerifier: liveGoogleVerifier,
       turnstileVerifier: { verify: async () => true },
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
 
     const agent = request.agent(app);
@@ -297,6 +301,7 @@ describe('Stages 8, 9 & 12 — End-to-End, Security, Proxy Rate-Limit & Boundary
         },
       } satisfies GoogleTokenVerifier,
       turnstileVerifier: { verify: async () => true },
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
 
     const sharedEdgeIp = '54.239.1.10';
@@ -454,6 +459,18 @@ describe('Stages 8, 9 & 12 — End-to-End, Security, Proxy Rate-Limit & Boundary
     }
 
     const verifier = { verify: async () => true };
+    await seedVoterProfileForTest({
+      env,
+      sub: 'tie-sub-1',
+      fullName: 'Tie 1',
+      email: 't1@example.test',
+    });
+    await seedVoterProfileForTest({
+      env,
+      sub: 'tie-sub-2',
+      fullName: 'Tie 2',
+      email: 't2@example.test',
+    });
     await submitVote({
       env,
       voter: { sub: 'tie-sub-1', email: 't1@example.test', name: 'Tie 1', role: 'voter' },
@@ -462,6 +479,7 @@ describe('Stages 8, 9 & 12 — End-to-End, Security, Proxy Rate-Limit & Boundary
       remoteIp: '127.0.0.1',
       installContext: { installId: 'inst-tie-1', issuedNew: true },
       turnstileVerifier: verifier,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
     // Ensure later timestamp for tieLater
     await new Promise((r) => setTimeout(r, 25));
@@ -473,9 +491,13 @@ describe('Stages 8, 9 & 12 — End-to-End, Security, Proxy Rate-Limit & Boundary
       remoteIp: '127.0.0.1',
       installContext: { installId: 'inst-tie-2', issuedNew: true },
       turnstileVerifier: verifier,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
 
-    const app = createApp(env, { turnstileVerifier: verifier });
+    const app = createApp(env, {
+      turnstileVerifier: verifier,
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
+    });
     const adminAgent = request.agent(app);
     const csrf = await getCsrf(adminAgent);
     await adminAgent
@@ -601,6 +623,7 @@ describe('Stages 8, 9 & 12 — End-to-End, Security, Proxy Rate-Limit & Boundary
         },
       } satisfies GoogleTokenVerifier,
       turnstileVerifier: { verify: async () => true },
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
 
     const wrongSiteSig = jwt.sign(

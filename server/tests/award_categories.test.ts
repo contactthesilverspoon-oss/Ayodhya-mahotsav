@@ -10,6 +10,7 @@ import {
   it,
 } from 'vitest';
 import { createApp } from '../src/app.js';
+import { SyntheticIndiaGeoVerifier } from './helpers/geoTestFakes.js';
 import { parseEnv, type AppEnv } from '../src/config/env.js';
 import {
   AWARD_CATEGORIES,
@@ -134,6 +135,7 @@ describe('Award Categories, Admin Review, Audit Trail, Leaderboard & Migration',
     return createApp(env, {
       googleTokenVerifier: googleVerifier,
       turnstileVerifier: { verify: async (tok) => tok === 'valid-turnstile' },
+      geoCountryVerifier: new SyntheticIndiaGeoVerifier(),
     });
   }
 
@@ -384,6 +386,17 @@ describe('Award Categories, Admin Review, Audit Trail, Leaderboard & Migration',
       .set('X-CSRF-Token', v1Csrf)
       .send({ idToken: 'voter-global-1' })
       .expect(200);
+
+    await voter1
+      .post('/api/voter/profile')
+      .set('X-CSRF-Token', v1Csrf)
+      .send({
+        fullName: 'Voter Global One',
+        age: 25,
+        residentialAddress: '12 Guptar Ghat Road, Ayodhya, UP 224001',
+        phone: '+919876543210',
+      })
+      .expect(201);
 
     await voter1
       .post('/api/votes')

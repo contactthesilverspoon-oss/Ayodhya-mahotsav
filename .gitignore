@@ -44,5 +44,10 @@ Thumbs.db
 exports_archive/
 server/exports_archive/
 
+# Local GeoIP / Anonymizer binary datasets (keep runtime datasets out of Git)
+server/data/*.mmdb
+server/data/**/*.mmdb
+server/data/anonymizer/
+
 # Local Netlify folder
 .netlify

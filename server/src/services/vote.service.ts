@@ -10,6 +10,7 @@ import { DeviceRiskRecord } from '../models/DeviceRiskRecord.js';
 import { Influencer } from '../models/Influencer.js';
 import { Vote, type VoteReviewStatus, type VoteRiskLevel } from '../models/Vote.js';
 import { VoterIdentity } from '../models/VoterIdentity.js';
+import { VoterProfile } from '../models/VoterProfile.js';
 import { hmacSha256, normalizeIpAddress } from '../utils/crypto.js';
 import { normalizeEmail } from '../utils/sanitize.js';
 import { recordAuditLog } from './audit.service.js';
@@ -23,7 +24,18 @@ import {
   type InstallCookieContext,
 } from './deviceRisk.service.js';
 import { assertVotingOpen } from './event.service.js';
+import {
+  createAnonymizerDetector,
+  createGeoCountryVerifier,
+  evaluateVoterLocationAndPrivacy,
+  type AnonymizerDetector,
+  type GeoCountryVerifier,
+} from './geoLocation.service.js';
 import type { TurnstileVerifier } from './turnstile.service.js';
+import {
+  decryptVoterProfileDoc,
+  getDecryptedVoterProfileBySub,
+} from './voterProfile.service.js';
 
 export interface SubmitVoteParams {
   env: AppEnv;
@@ -34,7 +46,18 @@ export interface SubmitVoteParams {
   installContext: InstallCookieContext;
   clientSignals?: ClientRiskSignals;
   turnstileVerifier: TurnstileVerifier;
+  geoCountryVerifier?: GeoCountryVerifier | undefined;
+  anonymizerDetector?: AnonymizerDetector | undefined;
   now?: Date;
+}
+
+export interface VoterEligibilityProfileDto {
+  fullName: string;
+  verifiedEmail: string;
+  age: number;
+  residentialAddress: string;
+  phone: string;
+  submittedAt: string;
 }
 
 export async function getVoterEligibilityStatus(
@@ -44,14 +67,36 @@ export async function getVoterEligibilityStatus(
   hasVoted: boolean;
   votedAt: string | null;
   voteReviewStatus: VoteReviewStatus | null;
+  hasProfile: boolean;
+  profile: VoterEligibilityProfileDto | null;
 }> {
   const googleSubHash = hmacSha256(env.voterIdentityHmacSecret, googleSub);
-  const existing = await VoterIdentity.findOne({ googleSubHash })
-    .select('hasVoted votedAt voteId')
-    .lean();
+  const [existing, decryptedProfile] = await Promise.all([
+    VoterIdentity.findOne({ googleSubHash })
+      .select('hasVoted votedAt voteId')
+      .lean(),
+    getDecryptedVoterProfileBySub(env, googleSub),
+  ]);
+
+  const profileDto: VoterEligibilityProfileDto | null = decryptedProfile
+    ? {
+        fullName: decryptedProfile.fullName,
+        verifiedEmail: decryptedProfile.verifiedEmail,
+        age: decryptedProfile.age,
+        residentialAddress: decryptedProfile.residentialAddress,
+        phone: decryptedProfile.phone,
+        submittedAt: decryptedProfile.submittedAt.toISOString(),
+      }
+    : null;
 
   if (!existing) {
-    return { hasVoted: false, votedAt: null, voteReviewStatus: null };
+    return {
+      hasVoted: false,
+      votedAt: null,
+      voteReviewStatus: null,
+      hasProfile: Boolean(profileDto),
+      profile: profileDto,
+    };
   }
 
   let voteReviewStatus: VoteReviewStatus | null = 'approved';
@@ -68,6 +113,8 @@ export async function getVoterEligibilityStatus(
     hasVoted: existing.hasVoted,
     votedAt: existing.votedAt.toISOString(),
     voteReviewStatus,
+    hasProfile: Boolean(profileDto),
+    profile: profileDto,
   };
 }
 
@@ -81,6 +128,8 @@ export async function submitVote(params: SubmitVoteParams) {
     installContext,
     clientSignals,
     turnstileVerifier,
+    geoCountryVerifier = createGeoCountryVerifier(env),
+    anonymizerDetector = createAnonymizerDetector(env),
     now = new Date(),
   } = params;
 
@@ -131,14 +180,56 @@ export async function submitVote(params: SubmitVoteParams) {
     );
   }
 
-  // 4. Derive HMAC-protected global Google sub identifier.
+  // 4. Fail-closed India-only geo-restriction + server-side anonymizer check before any voter lookup/mutation.
+  const geoEvaluation = await evaluateVoterLocationAndPrivacy({
+    rawIp: normalizedIp,
+    geoVerifier: geoCountryVerifier,
+    anonymizerDetector,
+    now,
+  });
+
+  if (!geoEvaluation.allowed) {
+    const auditAction =
+      geoEvaluation.errorCode === 'VOTING_LOCATION_UNVERIFIED'
+        ? 'VOTE_GEO_UNVERIFIED_BLOCKED'
+        : geoEvaluation.errorCode === 'VOTING_ANONYMIZER_NOT_ALLOWED'
+          ? 'VOTE_ANONYMIZER_BLOCKED'
+          : 'VOTE_GEO_BLOCKED';
+
+    await recordAuditLog({
+      actorRole: 'voter',
+      action: auditAction,
+      targetType: 'Influencer',
+      targetId: influencer._id.toString(),
+      outcome: 'blocked',
+      metadata: {
+        geoCountryCode: geoEvaluation.geo.countryCode,
+        geoStatus: geoEvaluation.geo.status,
+        geoDecision: geoEvaluation.geo.decision,
+        geoReason: geoEvaluation.geo.reason,
+        anonymizerDecision: geoEvaluation.anonymizer.status,
+        anonymizerCategories: geoEvaluation.anonymizer.categories,
+        anonymizerProvider: geoEvaluation.anonymizer.provider,
+        geoCheckedAt: geoEvaluation.geo.checkedAt.toISOString(),
+      },
+      ipHash,
+    });
+
+    throw new AppError(
+      geoEvaluation.voterMessage,
+      geoEvaluation.httpStatus,
+      geoEvaluation.errorCode
+    );
+  }
+
+  // 5. Derive HMAC-protected global Google sub identifier.
   const googleSubHash = hmacSha256(env.voterIdentityHmacSecret, voter.sub);
   const emailHash = hmacSha256(
     env.voterIdentityHmacSecret,
     normalizeEmail(voter.email)
   );
 
-  // 5. Fast pre-check (database unique constraints remain authoritative for concurrency).
+  // 6. Fast pre-check (database unique constraints remain authoritative for concurrency).
   const alreadyVoted = await VoterIdentity.exists({ googleSubHash });
   if (alreadyVoted) {
     await recordAuditLog({
@@ -157,7 +248,34 @@ export async function submitVote(params: SubmitVoteParams) {
     );
   }
 
-  // 6. Compute IP + device risk signals (persisted inside transaction so failed/duplicate votes leave no orphans).
+  // 7. Enforce mandatory verified VoterProfile before accepting or recording any vote.
+  const rawVoterProfile = await VoterProfile.findOne({ googleSubHash }).lean();
+  if (!rawVoterProfile) {
+    await recordAuditLog({
+      actorRole: 'voter',
+      action: 'VOTE_REJECTED_MISSING_PROFILE',
+      targetType: 'Influencer',
+      targetId: influencer._id.toString(),
+      outcome: 'blocked',
+      metadata: { reason: 'VOTER_PROFILE_REQUIRED' },
+      ipHash,
+    });
+    throw new AppError(
+      'Mandatory voter information must be completed before casting a vote.',
+      403,
+      'VOTER_PROFILE_REQUIRED'
+    );
+  }
+  const verifiedProfile = decryptVoterProfileDoc(env, rawVoterProfile);
+
+  // 8. Compute IP + device risk signals (persisted inside transaction so failed/duplicate votes leave no orphans).
+  const geoMetadata = {
+    geoCountryCode: geoEvaluation.geo.countryCode,
+    geoDecision: geoEvaluation.geo.decision,
+    anonymizerDecision: geoEvaluation.anonymizer.status,
+    geoCheckedAt: geoEvaluation.geo.checkedAt,
+  };
+
   const deviceRisk = await computeDeviceRisk({
     env,
     installContext,
@@ -165,6 +283,7 @@ export async function submitVote(params: SubmitVoteParams) {
     remoteIp: normalizedIp,
     googleSubHash,
     influencerId: influencer._id,
+    geoMetadata,
     now,
   });
 
@@ -213,9 +332,10 @@ export async function submitVote(params: SubmitVoteParams) {
           {
             _id: voteId,
             voterIdentityId,
+            voterProfileId: rawVoterProfile._id,
             googleSubHash,
-            voterName: voter.name.trim(),
-            voterEmail: normalizeEmail(voter.email),
+            voterName: verifiedProfile.fullName,
+            voterEmail: verifiedProfile.verifiedEmail,
             influencerId: influencer._id,
             influencerNameSnapshot: influencer.fullName,
             deviceRecordId: deviceRisk.recordId,
@@ -227,6 +347,10 @@ export async function submitVote(params: SubmitVoteParams) {
             ipDistinctAccounts24h: deviceRisk.ipDistinctAccounts24h,
             ipDistinctAccountsLifetime: deviceRisk.ipDistinctAccountsLifetime,
             installDistinctAccounts24h: deviceRisk.installDistinctAccounts24h,
+            geoCountryCode: deviceRisk.geoCountryCode,
+            geoDecision: deviceRisk.geoDecision,
+            anonymizerDecision: deviceRisk.anonymizerDecision,
+            geoCheckedAt: deviceRisk.geoCheckedAt,
             reviewStatus: deviceRisk.voteReviewStatus,
             turnstileVerifiedAt: votedAt,
             votedAt,
