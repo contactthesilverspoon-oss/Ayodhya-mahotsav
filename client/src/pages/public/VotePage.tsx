@@ -38,6 +38,7 @@ interface VoterSession {
   email: string;
   hasVoted: boolean;
   votedAt: string | null;
+  voteReviewStatus?: 'approved' | 'pending_review' | 'rejected' | null;
 }
 
 function collectCoarseClientSignals() {
@@ -76,6 +77,8 @@ export function VotePage() {
     voteId: string;
     influencerName: string;
     votedAt: string;
+    reviewStatus?: 'approved' | 'pending_review' | 'rejected';
+    message?: string;
   } | null>(null);
 
   const loadInitialData = useCallback(async () => {
@@ -236,6 +239,8 @@ export function VotePage() {
           influencerSlug: string;
           influencerName: string;
           votedAt: string;
+          reviewStatus?: 'approved' | 'pending_review' | 'rejected';
+          message?: string;
         };
       }>('/votes', {
         influencerSlug: participant.slug,
@@ -247,9 +252,18 @@ export function VotePage() {
         voteId: res.data.vote.voteId,
         influencerName: res.data.vote.influencerName,
         votedAt: res.data.vote.votedAt,
+        reviewStatus: res.data.vote.reviewStatus,
+        message: res.data.vote.message,
       });
       setVoter((prev) =>
-        prev ? { ...prev, hasVoted: true, votedAt: res.data.vote.votedAt } : prev
+        prev
+          ? {
+              ...prev,
+              hasVoted: true,
+              votedAt: res.data.vote.votedAt,
+              voteReviewStatus: res.data.vote.reviewStatus ?? 'approved',
+            }
+          : prev
       );
     } catch (err) {
       const code = getApiErrorCode(err);
@@ -376,13 +390,35 @@ export function VotePage() {
                   </p>
                 </div>
               ) : voteSuccess ? (
-                <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-5 text-center">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-emerald-900">
-                    Vote Recorded Successfully
+                <div
+                  className={`rounded-xl border p-5 text-center ${
+                    voteSuccess.reviewStatus === 'pending_review'
+                      ? 'border-amber-300 bg-amber-50'
+                      : 'border-emerald-300 bg-emerald-50'
+                  }`}
+                >
+                  <p
+                    className={`text-xs font-semibold uppercase tracking-wider ${
+                      voteSuccess.reviewStatus === 'pending_review'
+                        ? 'text-amber-900'
+                        : 'text-emerald-900'
+                    }`}
+                  >
+                    {voteSuccess.reviewStatus === 'pending_review'
+                      ? 'Vote Recorded · Pending Verification Review'
+                      : 'Vote Recorded Successfully'}
                   </p>
                   <h2 className="mt-1 font-display text-2xl font-bold text-[#1F1A17]">
-                    Thank you for voting for {voteSuccess.influencerName}
+                    {voteSuccess.reviewStatus === 'pending_review'
+                      ? `Thank you — your vote for ${voteSuccess.influencerName} is under review`
+                      : `Thank you for voting for ${voteSuccess.influencerName}`}
                   </h2>
+                  {voteSuccess.reviewStatus === 'pending_review' ? (
+                    <p className="mt-2 text-xs leading-relaxed text-[#4A4039]">
+                      {voteSuccess.message ||
+                        'Your vote has been recorded cleanly and placed under verification review due to elevated shared-network or device activity. Official totals will include it once verified by an administrator.'}
+                    </p>
+                  ) : null}
                   <p className="mt-2 text-xs text-[#4A4039]">
                     Receipt ID: <span className="font-mono">{voteSuccess.voteId}</span> ·{' '}
                     {formatIstDateTime(voteSuccess.votedAt)}
@@ -391,15 +427,23 @@ export function VotePage() {
               ) : voter?.hasVoted ? (
                 <div className="rounded-xl border border-[#C58B2A] bg-[#FAF6EE] p-5 text-center">
                   <p className="text-xs font-semibold uppercase tracking-wider text-[#8E3012]">
-                    Already Voted
+                    {voter.voteReviewStatus === 'pending_review'
+                      ? 'Vote Pending Verification Review'
+                      : voter.voteReviewStatus === 'rejected'
+                        ? 'Vote Excluded After Review'
+                        : 'Already Voted'}
                   </p>
                   <h2 className="mt-1 font-display text-2xl font-bold text-[#1F1A17]">
-                    One Vote Per Account Permitted
+                    {voter.voteReviewStatus === 'pending_review'
+                      ? 'Vote Recorded · Awaiting Admin Review'
+                      : 'One Vote Per Account Permitted'}
                   </h2>
                   <p className="mt-2 text-sm text-[#4A4039]">
-                    Your Google account ({voter.email}) has already cast a vote in{' '}
-                    {eventState.eventName}. Only one vote per Google account is permitted
-                    across the entire event.
+                    {voter.voteReviewStatus === 'pending_review'
+                      ? `Your Google account (${voter.email}) already submitted a vote in ${eventState.eventName} that is currently pending administrator verification review. Only one vote per Google account is permitted across the entire event.`
+                      : voter.voteReviewStatus === 'rejected'
+                        ? `Your Google account (${voter.email}) already submitted a vote that was excluded after verification review. Only one vote per Google account is permitted across the entire event.`
+                        : `Your Google account (${voter.email}) has already cast a vote in ${eventState.eventName}. Only one vote per Google account is permitted across the entire event.`}
                   </p>
                   <button
                     type="button"

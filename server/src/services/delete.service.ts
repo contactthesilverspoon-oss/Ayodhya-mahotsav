@@ -252,16 +252,19 @@ export async function executeDeletion(params: {
       }
       case 'votes': {
         const votesToSoftDelete = await Vote.find(mongoFilter)
-          .select('_id influencerId')
+          .select('_id influencerId reviewStatus')
           .lean();
         const res = await Vote.updateMany(mongoFilter, {
           $set: softPatch,
         });
         executedCount = res.modifiedCount;
 
-        // Keep operational Influencer.voteCount aligned with active non-deleted votes.
+        // Keep operational Influencer.voteCount aligned strictly with counted (approved) non-deleted votes.
         const decrementByInfluencer = new Map<string, number>();
         for (const v of votesToSoftDelete) {
+          if (v.reviewStatus === 'pending_review' || v.reviewStatus === 'rejected') {
+            continue;
+          }
           const key = v.influencerId.toString();
           decrementByInfluencer.set(key, (decrementByInfluencer.get(key) ?? 0) + 1);
         }

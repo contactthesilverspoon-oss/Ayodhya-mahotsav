@@ -1,5 +1,8 @@
 import mongoose, { Schema, type Document, type Types } from 'mongoose';
 
+export type VoteReviewStatus = 'approved' | 'pending_review' | 'rejected';
+export type VoteRiskLevel = 'normal' | 'suspicious' | 'high_risk' | 'critical';
+
 export interface IVote extends Document {
   voterIdentityId: Types.ObjectId;
   googleSubHash: string;
@@ -8,6 +11,18 @@ export interface IVote extends Document {
   influencerId: Types.ObjectId;
   influencerNameSnapshot: string;
   deviceRecordId: Types.ObjectId | null;
+  ipHash: string | null;
+  installIdHash: string | null;
+  riskLevel: VoteRiskLevel;
+  riskScore: number;
+  riskSignals: string[];
+  ipDistinctAccounts24h: number;
+  ipDistinctAccountsLifetime: number;
+  installDistinctAccounts24h: number;
+  reviewStatus: VoteReviewStatus;
+  reviewedByAdminId: Types.ObjectId | null;
+  reviewedAt: Date | null;
+  reviewReason: string | null;
   turnstileVerifiedAt: Date;
   exportBatchId: Types.ObjectId | null;
   votedAt: Date;
@@ -60,6 +75,71 @@ const voteSchema = new Schema<IVote>(
       ref: 'DeviceRiskRecord',
       default: null,
     },
+    ipHash: {
+      type: String,
+      default: null,
+    },
+    installIdHash: {
+      type: String,
+      default: null,
+    },
+    riskLevel: {
+      type: String,
+      enum: ['normal', 'suspicious', 'high_risk', 'critical'],
+      default: 'normal',
+      required: true,
+    },
+    riskScore: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+      required: true,
+    },
+    riskSignals: {
+      type: [String],
+      default: [],
+      required: true,
+    },
+    ipDistinctAccounts24h: {
+      type: Number,
+      default: 1,
+      min: 1,
+      required: true,
+    },
+    ipDistinctAccountsLifetime: {
+      type: Number,
+      default: 1,
+      min: 1,
+      required: true,
+    },
+    installDistinctAccounts24h: {
+      type: Number,
+      default: 1,
+      min: 1,
+      required: true,
+    },
+    reviewStatus: {
+      type: String,
+      enum: ['approved', 'pending_review', 'rejected'],
+      default: 'approved',
+      required: true,
+    },
+    reviewedByAdminId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Admin',
+      default: null,
+    },
+    reviewedAt: {
+      type: Date,
+      default: null,
+    },
+    reviewReason: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 500,
+    },
     turnstileVerifiedAt: {
       type: Date,
       required: true,
@@ -103,5 +183,10 @@ voteSchema.index({ deletedAt: 1 });
 voteSchema.index({ deletedAt: 1, votedAt: -1 });
 voteSchema.index({ deletedAt: 1, exportBatchId: 1, _id: 1 });
 voteSchema.index({ deletedAt: 1, influencerId: 1, votedAt: -1 });
+voteSchema.index({ ipHash: 1, deletedAt: 1, votedAt: -1 });
+voteSchema.index({ installIdHash: 1, deletedAt: 1, votedAt: -1 });
+voteSchema.index({ reviewStatus: 1, deletedAt: 1, votedAt: -1 });
+voteSchema.index({ riskLevel: 1, deletedAt: 1, votedAt: -1 });
+voteSchema.index({ deletedAt: 1, reviewStatus: 1, influencerId: 1, votedAt: -1 });
 
 export const Vote = mongoose.model<IVote>('Vote', voteSchema);

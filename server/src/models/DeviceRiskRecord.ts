@@ -1,12 +1,25 @@
 import mongoose, { Schema, type Document, type Types } from 'mongoose';
+import type { VoteRiskLevel } from './Vote.js';
+
+export type DeviceRiskReviewStatus =
+  | 'not_required'
+  | 'pending_review'
+  | 'approved'
+  | 'rejected';
 
 export interface IDeviceRiskRecord extends Document {
   installIdHash: string;
   signalHash: string | null;
   ipHash: string;
+  googleSubHash: string | null;
   riskScore: number;
+  riskLevel: VoteRiskLevel;
   riskSignals: string[];
   action: 'allow' | 'flag';
+  reviewStatus: DeviceRiskReviewStatus;
+  ipDistinctAccounts24h: number;
+  ipDistinctAccountsLifetime: number;
+  installDistinctAccounts24h: number;
   voterIdentityId: Types.ObjectId | null;
   influencerId: Types.ObjectId | null;
   expiresAt: Date;
@@ -28,11 +41,21 @@ const deviceRiskRecordSchema = new Schema<IDeviceRiskRecord>(
       type: String,
       required: true,
     },
+    googleSubHash: {
+      type: String,
+      default: null,
+    },
     riskScore: {
       type: Number,
       required: true,
       min: 0,
       max: 100,
+    },
+    riskLevel: {
+      type: String,
+      enum: ['normal', 'suspicious', 'high_risk', 'critical'],
+      default: 'normal',
+      required: true,
     },
     riskSignals: {
       type: [String],
@@ -43,6 +66,30 @@ const deviceRiskRecordSchema = new Schema<IDeviceRiskRecord>(
       type: String,
       enum: ['allow', 'flag'],
       default: 'allow',
+      required: true,
+    },
+    reviewStatus: {
+      type: String,
+      enum: ['not_required', 'pending_review', 'approved', 'rejected'],
+      default: 'not_required',
+      required: true,
+    },
+    ipDistinctAccounts24h: {
+      type: Number,
+      default: 1,
+      min: 1,
+      required: true,
+    },
+    ipDistinctAccountsLifetime: {
+      type: Number,
+      default: 1,
+      min: 1,
+      required: true,
+    },
+    installDistinctAccounts24h: {
+      type: Number,
+      default: 1,
+      min: 1,
       required: true,
     },
     voterIdentityId: {
@@ -69,7 +116,11 @@ const deviceRiskRecordSchema = new Schema<IDeviceRiskRecord>(
 deviceRiskRecordSchema.index({ installIdHash: 1, createdAt: -1 });
 deviceRiskRecordSchema.index({ signalHash: 1, createdAt: -1 });
 deviceRiskRecordSchema.index({ ipHash: 1, createdAt: -1 });
+deviceRiskRecordSchema.index({ ipHash: 1, googleSubHash: 1, createdAt: -1 });
+deviceRiskRecordSchema.index({ installIdHash: 1, googleSubHash: 1, createdAt: -1 });
 deviceRiskRecordSchema.index({ action: 1, createdAt: -1 });
+deviceRiskRecordSchema.index({ riskLevel: 1, createdAt: -1 });
+deviceRiskRecordSchema.index({ reviewStatus: 1, createdAt: -1 });
 deviceRiskRecordSchema.index({ riskScore: -1, createdAt: -1 });
 deviceRiskRecordSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 

@@ -12,15 +12,44 @@ import {
   getApiErrorMessage,
 } from '../../lib/api';
 
+type RiskPresetFilter =
+  | 'all'
+  | 'normal'
+  | 'suspicious'
+  | 'high_risk'
+  | 'pending_review'
+  | 'reviewed';
+
 interface DeviceRiskItem {
   id: string;
   riskScore: number;
+  riskLevel: 'normal' | 'suspicious' | 'high_risk' | 'critical';
   riskSignals: string[];
   action: 'allow' | 'flag';
+  reviewStatus: 'not_required' | 'pending_review' | 'approved' | 'rejected';
+  ipHashPrefix: string | null;
+  installHashPrefix: string | null;
+  ipDistinctAccounts24h: number;
+  ipDistinctAccountsLifetime: number;
+  installDistinctAccounts24h: number;
   influencerId: string | null;
   influencerName: string | null;
   createdAt: string;
 }
+
+const RISK_LABEL_MAP: Record<string, string> = {
+  normal: 'Normal',
+  suspicious: 'Suspicious',
+  high_risk: 'High Risk',
+  critical: 'Critical',
+};
+
+const REVIEW_LABEL_MAP: Record<string, string> = {
+  not_required: 'Not Required',
+  pending_review: 'Pending Review',
+  approved: 'Approved',
+  rejected: 'Rejected',
+};
 
 export function AdminDeviceRiskPage() {
   const [items, setItems] = useState<DeviceRiskItem[]>([]);
@@ -29,12 +58,27 @@ export function AdminDeviceRiskPage() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
-  const [actionFilter, setActionFilter] = useState<'flag' | 'all' | 'allow'>('flag');
+  const [riskPreset, setRiskPreset] = useState<RiskPresetFilter>('all');
 
   const loadRisks = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
+      const riskLevelParam =
+        riskPreset === 'normal'
+          ? 'normal'
+          : riskPreset === 'suspicious'
+            ? 'suspicious'
+            : riskPreset === 'high_risk'
+              ? 'high_risk,critical'
+              : undefined;
+      const reviewStatusParam =
+        riskPreset === 'pending_review'
+          ? 'pending_review'
+          : riskPreset === 'reviewed'
+            ? 'reviewed'
+            : undefined;
+
       const res = await apiClient.get<{
         ok: boolean;
         items: DeviceRiskItem[];
@@ -43,7 +87,8 @@ export function AdminDeviceRiskPage() {
         params: {
           page,
           limit: 25,
-          action: actionFilter,
+          ...(riskLevelParam ? { riskLevel: riskLevelParam } : {}),
+          ...(reviewStatusParam ? { reviewStatus: reviewStatusParam } : {}),
         },
       });
       setItems(res.data.items);
@@ -54,7 +99,7 @@ export function AdminDeviceRiskPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, actionFilter]);
+  }, [page, riskPreset]);
 
   useEffect(() => {
     void loadRisks();
@@ -68,22 +113,38 @@ export function AdminDeviceRiskPage() {
             Read-Only Anti-Fraud Telemetry
           </p>
           <h1 className="mt-1 font-display text-3xl font-bold text-[#1F1A17]">
-            Device Risk Monitoring
+            IP &amp; Device Risk Monitoring
           </h1>
         </div>
-        <select
-          aria-label="Filter device risk records"
-          value={actionFilter}
-          onChange={(e) => {
-            setActionFilter(e.target.value as 'flag' | 'all' | 'allow');
-            setPage(1);
-          }}
-          className="rounded-lg border border-[#E5D8C0] bg-white px-3.5 py-2 text-sm"
-        >
-          <option value="flag">Flagged Indicators Only</option>
-          <option value="all">All Recorded Checks</option>
-          <option value="allow">Normal / Low-Risk Checks</option>
-        </select>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            { key: 'all', label: 'All Telemetry' },
+            { key: 'normal', label: 'Normal' },
+            { key: 'suspicious', label: 'Suspicious' },
+            { key: 'high_risk', label: 'High Risk' },
+            { key: 'pending_review', label: 'Pending Review' },
+            { key: 'reviewed', label: 'Reviewed' },
+          ] as const
+        ).map((preset) => (
+          <button
+            key={preset.key}
+            type="button"
+            onClick={() => {
+              setRiskPreset(preset.key);
+              setPage(1);
+            }}
+            className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+              riskPreset === preset.key
+                ? 'border-[#B4431F] bg-[#B4431F] text-[#FAF6EE]'
+                : 'border-[#E5D8C0] bg-white text-[#4A4039] hover:border-[#B4431F]'
+            }`}
+          >
+            {preset.label}
+          </button>
+        ))}
       </div>
 
       <div
@@ -91,25 +152,24 @@ export function AdminDeviceRiskPage() {
         className="rounded-xl border border-[#C58B2A]/50 bg-[#F3ECDE] px-4 py-3 text-xs leading-relaxed text-[#4A4039]"
       >
         <p className="font-semibold text-[#1F1A17]">
-          Probabilistic Risk Signals (Not Physical Hardware IDs)
+          Probabilistic Installation Signals &amp; Keyed IP Cluster Tracking
         </p>
         <p className="mt-1">
-          First-party browser installation IDs and signal hashes are probabilistic abuse
-          signals—normal web browsers cannot guarantee unified identification across Chrome,
-          Incognito, Firefox, or cleared storage on the same physical device. Legitimate
-          voters are never blocked solely due to browser similarity, and raw hashes or IP
-          addresses are never displayed here.
+          Only keyed HMAC-SHA256 hash prefixes are displayed here — raw IP addresses and
+          physical device IDs are never stored or claimed. Shared networks (1–3 normal, 4–7
+          suspicious monitoring) are never blocked automatically; votes reaching 8+ accounts per IP
+          or repeated `am_install_id` switching enter Pending Review in Voters &amp; Vote Management.
         </p>
       </div>
 
       {error ? <ErrorBanner message={error} onRetry={() => void loadRisks()} /> : null}
 
       {loading ? (
-        <TableSkeleton rows={5} cols={5} />
+        <TableSkeleton rows={5} cols={6} />
       ) : items.length === 0 ? (
         <EmptyState
-          title="No device risk records found"
-          description="No risk telemetry entries match the selected filter."
+          title="No risk records found"
+          description="No IP or device risk telemetry entries match the selected filter."
         />
       ) : (
         <div className="overflow-hidden rounded-xl border border-[#E5D8C0] bg-white">
@@ -118,10 +178,11 @@ export function AdminDeviceRiskPage() {
               <thead className="border-b border-[#E5D8C0] bg-[#F3ECDE] uppercase tracking-wider text-[#5A4F46]">
                 <tr>
                   <th className="px-4 py-3">Timestamp (IST)</th>
-                  <th className="px-4 py-3">Risk Score</th>
-                  <th className="px-4 py-3">Indicator</th>
+                  <th className="px-4 py-3">Risk Level &amp; Score</th>
+                  <th className="px-4 py-3">Distinct Accounts</th>
+                  <th className="px-4 py-3">Review Status</th>
                   <th className="px-4 py-3">Risk Signals</th>
-                  <th className="px-4 py-3">Target Influencer</th>
+                  <th className="px-4 py-3">Target Participant</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5D8C0]">
@@ -131,22 +192,36 @@ export function AdminDeviceRiskPage() {
                       {formatIstDateTime(rec.createdAt)}
                     </td>
                     <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusBadge
+                          status={rec.riskLevel}
+                          label={RISK_LABEL_MAP[rec.riskLevel] ?? rec.riskLevel}
+                        />
                         <span className="font-mono text-sm font-bold text-[#1F1A17]">
                           {rec.riskScore}
                         </span>
-                        <div className="h-2 w-20 overflow-hidden rounded-full bg-[#F3ECDE]">
-                          <div
-                            className={`h-full ${
-                              rec.riskScore >= 50 ? 'bg-[#B4431F]' : 'bg-emerald-700'
-                            }`}
-                            style={{ width: `${Math.min(100, rec.riskScore)}%` }}
-                          />
-                        </div>
                       </div>
                     </td>
+                    <td className="px-4 py-3 text-[#4A4039]">
+                      <p>
+                        IP: <strong>{rec.ipDistinctAccounts24h}</strong> / 24h ·{' '}
+                        {rec.ipDistinctAccountsLifetime} lifetime
+                      </p>
+                      <p>
+                        Install: <strong>{rec.installDistinctAccounts24h}</strong> / 24h
+                      </p>
+                      {rec.ipHashPrefix ? (
+                        <p className="mt-0.5 font-mono text-[10px] text-[#75685D]">
+                          {rec.ipHashPrefix}
+                          {rec.installHashPrefix ? ` · ${rec.installHashPrefix}` : ''}
+                        </p>
+                      ) : null}
+                    </td>
                     <td className="px-4 py-3">
-                      <StatusBadge status={rec.action} />
+                      <StatusBadge
+                        status={rec.reviewStatus}
+                        label={REVIEW_LABEL_MAP[rec.reviewStatus] ?? rec.reviewStatus}
+                      />
                     </td>
                     <td className="px-4 py-3">
                       {rec.riskSignals.length === 0 ? (

@@ -117,6 +117,7 @@ export function createAuthRouter(
           email: identity.email,
           hasVoted: eligibility.hasVoted,
           votedAt: eligibility.votedAt,
+          voteReviewStatus: eligibility.voteReviewStatus,
         },
       });
     } catch (err) {
@@ -220,6 +221,7 @@ export function createAuthRouter(
           email: voter.email,
           hasVoted: eligibility.hasVoted,
           votedAt: eligibility.votedAt,
+          voteReviewStatus: eligibility.voteReviewStatus,
         },
       });
     } catch (err) {

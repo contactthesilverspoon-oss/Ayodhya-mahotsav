@@ -1,16 +1,23 @@
 const STATUS_STYLES: Record<string, string> = {
   active: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   approved: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  normal: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   success: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   allow: 'bg-emerald-50 text-emerald-800 border-emerald-200',
 
   pending: 'bg-amber-50 text-amber-800 border-amber-200',
+  pending_review: 'bg-amber-50 text-amber-900 border-amber-300',
+  suspicious: 'bg-amber-50 text-amber-900 border-amber-300',
   scheduled: 'bg-amber-50 text-amber-800 border-amber-200',
   paused: 'bg-amber-50 text-amber-900 border-amber-300',
   flagged: 'bg-amber-50 text-amber-900 border-amber-300',
   flag: 'bg-amber-50 text-amber-900 border-amber-300',
 
+  high_risk: 'bg-orange-50 text-orange-900 border-orange-300',
+  critical: 'bg-red-100 text-red-900 border-red-300',
+
   redeemed: 'bg-stone-100 text-stone-700 border-stone-300',
+  not_required: 'bg-stone-100 text-stone-600 border-stone-200',
   closed: 'bg-stone-100 text-stone-700 border-stone-300',
   expired: 'bg-stone-100 text-stone-600 border-stone-300',
   inactive: 'bg-stone-100 text-stone-600 border-stone-300',

@@ -77,6 +77,12 @@ const envSchema = z
     EVENT_TIMEZONE: z.string().trim().default('Asia/Kolkata'),
 
     RETENTION_DAYS_SECURITY_LOGS: z.coerce.number().int().min(1).max(365).default(90),
+
+    IP_RISK_NORMAL_MAX: z.coerce.number().int().min(1).max(1000).default(3),
+    IP_RISK_SUSPICIOUS_MAX: z.coerce.number().int().min(1).max(5000).default(7),
+    IP_RISK_HIGH_MAX: z.coerce.number().int().min(1).max(10000).default(15),
+    INSTALL_SWITCH_REVIEW_THRESHOLD: z.coerce.number().int().min(2).max(1000).default(3),
+    IP_RISK_REVIEW_ON_SUSPICIOUS: z.enum(['true', 'false']).default('false'),
   })
   .superRefine((data, ctx) => {
     if (data.MONGODB_URI && !/^mongodb(\+srv)?:\/\//.test(data.MONGODB_URI)) {
@@ -164,6 +170,21 @@ const envSchema = z
         }
       }
     }
+
+    if (data.IP_RISK_NORMAL_MAX > data.IP_RISK_SUSPICIOUS_MAX) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['IP_RISK_NORMAL_MAX'],
+        message: 'IP_RISK_NORMAL_MAX must be <= IP_RISK_SUSPICIOUS_MAX',
+      });
+    }
+    if (data.IP_RISK_SUSPICIOUS_MAX > data.IP_RISK_HIGH_MAX) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['IP_RISK_SUSPICIOUS_MAX'],
+        message: 'IP_RISK_SUSPICIOUS_MAX must be <= IP_RISK_HIGH_MAX',
+      });
+    }
   });
 
 export interface AppEnv {
@@ -212,6 +233,13 @@ export interface AppEnv {
     timezone: string;
   };
   retentionDaysSecurityLogs: number;
+  fraudThresholds: {
+    ipRiskNormalMax: number;
+    ipRiskSuspiciousMax: number;
+    ipRiskHighMax: number;
+    installSwitchReviewThreshold: number;
+    reviewOnSuspicious: boolean;
+  };
 }
 
 export function parseOriginsList(rawOrigins: string): string[] {
@@ -289,6 +317,13 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
       timezone: data.EVENT_TIMEZONE,
     },
     retentionDaysSecurityLogs: data.RETENTION_DAYS_SECURITY_LOGS,
+    fraudThresholds: {
+      ipRiskNormalMax: data.IP_RISK_NORMAL_MAX,
+      ipRiskSuspiciousMax: data.IP_RISK_SUSPICIOUS_MAX,
+      ipRiskHighMax: data.IP_RISK_HIGH_MAX,
+      installSwitchReviewThreshold: data.INSTALL_SWITCH_REVIEW_THRESHOLD,
+      reviewOnSuspicious: data.IP_RISK_REVIEW_ON_SUSPICIOUS === 'true',
+    },
   };
 }
 

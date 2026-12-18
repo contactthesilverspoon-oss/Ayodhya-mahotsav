@@ -11,8 +11,17 @@ export {
   type ApprovalStatus,
 } from './Influencer.js';
 export { VoterIdentity, type IVoterIdentity } from './VoterIdentity.js';
-export { Vote, type IVote } from './Vote.js';
-export { DeviceRiskRecord, type IDeviceRiskRecord } from './DeviceRiskRecord.js';
+export {
+  Vote,
+  type IVote,
+  type VoteReviewStatus,
+  type VoteRiskLevel,
+} from './Vote.js';
+export {
+  DeviceRiskRecord,
+  type IDeviceRiskRecord,
+  type DeviceRiskReviewStatus,
+} from './DeviceRiskRecord.js';
 export {
   EventConfiguration,
   type IEventConfiguration,

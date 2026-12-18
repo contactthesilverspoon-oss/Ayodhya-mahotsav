@@ -17,6 +17,13 @@ import {
 } from '../../lib/api';
 
 type VotersTab = 'votes' | 'identities' | 'summary';
+type FraudPresetFilter =
+  | 'all'
+  | 'normal'
+  | 'suspicious'
+  | 'high_risk'
+  | 'pending_review'
+  | 'reviewed';
 
 interface VoteRecordItem {
   id: string;
@@ -25,6 +32,18 @@ interface VoteRecordItem {
   voterEmail: string;
   influencerId: string;
   influencerName: string;
+  reviewStatus: 'approved' | 'pending_review' | 'rejected';
+  riskLevel: 'normal' | 'suspicious' | 'high_risk' | 'critical';
+  riskScore: number;
+  riskSignals: string[];
+  ipHashPrefix: string | null;
+  installHashPrefix: string | null;
+  ipDistinctAccounts24h: number;
+  ipDistinctAccountsLifetime: number;
+  installDistinctAccounts24h: number;
+  reviewedAt: string | null;
+  reviewedByName: string | null;
+  reviewReason: string | null;
   exportBatchId: string | null;
   votedAt: string;
   deletedAt: string | null;
@@ -47,6 +66,19 @@ interface VoterIdentityItem {
   votedAt: string;
 }
 
+const RISK_LABEL_MAP: Record<string, string> = {
+  normal: 'Normal',
+  suspicious: 'Suspicious',
+  high_risk: 'High Risk',
+  critical: 'Critical',
+};
+
+const REVIEW_LABEL_MAP: Record<string, string> = {
+  approved: 'Approved',
+  pending_review: 'Pending Review',
+  rejected: 'Rejected',
+};
+
 export function AdminVotersPage() {
   const [activeTab, setActiveTab] = useState<VotersTab>('votes');
 
@@ -54,6 +86,12 @@ export function AdminVotersPage() {
   const [votes, setVotes] = useState<VoteRecordItem[]>([]);
   const [participantSummary, setParticipantSummary] = useState<ParticipantSummaryItem[]>([]);
   const [duplicateAttempts, setDuplicateAttempts] = useState(0);
+  const [reviewCounts, setReviewCounts] = useState({
+    pendingReview: 0,
+    suspicious: 0,
+    highRisk: 0,
+    reviewed: 0,
+  });
   const [votesLoading, setVotesLoading] = useState(true);
   const [votesError, setVotesError] = useState<string | null>(null);
   const [votesPage, setVotesPage] = useState(1);
@@ -61,6 +99,7 @@ export function AdminVotersPage() {
   const [votesTotal, setVotesTotal] = useState(0);
 
   // Filters
+  const [fraudFilter, setFraudFilter] = useState<FraudPresetFilter>('all');
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [influencerFilter, setInfluencerFilter] = useState('');
@@ -76,6 +115,15 @@ export function AdminVotersPage() {
   const [identitiesTotalPages, setIdentitiesTotalPages] = useState(1);
   const [identitiesTotal, setIdentitiesTotal] = useState(0);
 
+  // Manual vote review modal
+  const [reviewTarget, setReviewTarget] = useState<{
+    vote: VoteRecordItem;
+    decision: 'approved' | 'rejected';
+  } | null>(null);
+  const [reviewReason, setReviewReason] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
+  const [reviewActionError, setReviewActionError] = useState<string | null>(null);
+
   // Soft delete single vote confirmation
   const [deleteVoteTarget, setDeleteVoteTarget] = useState<VoteRecordItem | null>(null);
   const [deletePreviewCount, setDeletePreviewCount] = useState<number | null>(null);
@@ -87,10 +135,31 @@ export function AdminVotersPage() {
     setVotesLoading(true);
     setVotesError(null);
     try {
+      const riskLevelParam =
+        fraudFilter === 'normal'
+          ? 'normal'
+          : fraudFilter === 'suspicious'
+            ? 'suspicious'
+            : fraudFilter === 'high_risk'
+              ? 'high_risk,critical'
+              : undefined;
+      const reviewStatusParam =
+        fraudFilter === 'pending_review'
+          ? 'pending_review'
+          : fraudFilter === 'reviewed'
+            ? 'reviewed'
+            : undefined;
+
       const res = await apiClient.get<{
         ok: boolean;
         items: VoteRecordItem[];
         duplicateAttemptCount: number;
+        reviewCounts?: {
+          pendingReview: number;
+          suspicious: number;
+          highRisk: number;
+          reviewed: number;
+        };
         participantSummary: ParticipantSummaryItem[];
         pagination: { page: number; totalPages: number; total: number };
       }>('/admin/votes', {
@@ -98,6 +167,8 @@ export function AdminVotersPage() {
           page: votesPage,
           limit: 20,
           includeDeleted: includeDeleted ? 'true' : 'false',
+          ...(riskLevelParam ? { riskLevel: riskLevelParam } : {}),
+          ...(reviewStatusParam ? { reviewStatus: reviewStatusParam } : {}),
           ...(searchQuery ? { search: searchQuery } : {}),
           ...(influencerFilter ? { influencerId: influencerFilter } : {}),
           ...(dateFrom ? { dateFrom: istDateStartIso(dateFrom) } : {}),
@@ -106,6 +177,9 @@ export function AdminVotersPage() {
       });
       setVotes(res.data.items);
       setDuplicateAttempts(res.data.duplicateAttemptCount);
+      if (res.data.reviewCounts) {
+        setReviewCounts(res.data.reviewCounts);
+      }
       setParticipantSummary(res.data.participantSummary);
       setVotesTotalPages(res.data.pagination.totalPages);
       setVotesTotal(res.data.pagination.total);
@@ -114,7 +188,15 @@ export function AdminVotersPage() {
     } finally {
       setVotesLoading(false);
     }
-  }, [votesPage, searchQuery, influencerFilter, dateFrom, dateTo, includeDeleted]);
+  }, [
+    votesPage,
+    fraudFilter,
+    searchQuery,
+    influencerFilter,
+    dateFrom,
+    dateTo,
+    includeDeleted,
+  ]);
 
   const loadIdentities = useCallback(async () => {
     setIdentitiesLoading(true);
@@ -150,6 +232,45 @@ export function AdminVotersPage() {
   const triggerExport = (dataset: 'votes' | 'voters', format: 'csv' | 'xlsx') => {
     const url = `${clientEnv.apiBaseUrl}/admin/exports/download?dataset=${dataset}&format=${format}&includeDeleted=${includeDeleted ? 'true' : 'false'}`;
     window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  const openReviewDialog = (
+    vote: VoteRecordItem,
+    decision: 'approved' | 'rejected'
+  ) => {
+    setReviewActionError(null);
+    setReviewReason(
+      decision === 'approved'
+        ? 'Verified legitimate voter activity after admin review'
+        : ''
+    );
+    setReviewTarget({ vote, decision });
+  };
+
+  const confirmReviewDecision = async () => {
+    if (!reviewTarget || submittingReview) return;
+    const trimmed = reviewReason.trim();
+    if (reviewTarget.decision === 'rejected' && trimmed.length < 3) {
+      setReviewActionError('Please enter a short rejection reason (at least 3 characters).');
+      return;
+    }
+
+    setSubmittingReview(true);
+    setReviewActionError(null);
+    try {
+      await apiClient.patch(`/admin/votes/${reviewTarget.vote.id}/review`, {
+        decision: reviewTarget.decision,
+        expectedStatus: reviewTarget.vote.reviewStatus,
+        ...(trimmed ? { reason: trimmed } : {}),
+      });
+      setReviewTarget(null);
+      setReviewReason('');
+      await loadVotes();
+    } catch (err) {
+      setReviewActionError(getApiErrorMessage(err, 'Failed to record vote review decision.'));
+    } finally {
+      setSubmittingReview(false);
+    }
   };
 
   const initiateSoftDeleteVote = async (vote: VoteRecordItem) => {
@@ -205,7 +326,7 @@ export function AdminVotersPage() {
       <div className="flex flex-col justify-between gap-4 border-b border-[#E5D8C0] pb-5 sm:flex-row sm:items-end">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#B4431F]">
-            One-Vote Ledger &amp; Telemetry
+            One-Vote Ledger &amp; IP Fraud Review
           </p>
           <h1 className="mt-1 font-display text-3xl font-bold text-[#1F1A17]">
             Voters &amp; Vote Management
@@ -237,7 +358,7 @@ export function AdminVotersPage() {
       </div>
 
       {/* KPI Banner */}
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-[#E5D8C0] bg-white p-4">
           <p className="text-xs uppercase tracking-wider text-[#75685D]">
             Matching Votes
@@ -248,28 +369,44 @@ export function AdminVotersPage() {
         </div>
         <div className="rounded-xl border border-[#E5D8C0] bg-white p-4">
           <p className="text-xs uppercase tracking-wider text-[#75685D]">
-            Duplicate Vote Attempts Blocked
+            Pending Review Votes
+          </p>
+          <p className="mt-1 font-display text-3xl font-bold text-amber-800">
+            {reviewCounts.pendingReview.toLocaleString('en-IN')}
+          </p>
+        </div>
+        <div className="rounded-xl border border-[#E5D8C0] bg-white p-4">
+          <p className="text-xs uppercase tracking-wider text-[#75685D]">
+            High / Critical Risk
           </p>
           <p className="mt-1 font-display text-3xl font-bold text-[#B4431F]">
+            {reviewCounts.highRisk.toLocaleString('en-IN')}
+          </p>
+        </div>
+        <div className="rounded-xl border border-[#E5D8C0] bg-white p-4">
+          <p className="text-xs uppercase tracking-wider text-[#75685D]">
+            Duplicate Blocks
+          </p>
+          <p className="mt-1 font-display text-3xl font-bold text-[#1F1A17]">
             {duplicateAttempts.toLocaleString('en-IN')}
           </p>
         </div>
-        <div className="rounded-xl border border-[#E5D8C0] bg-[#F3ECDE] p-4 text-xs text-[#4A4039]">
-          <p className="font-semibold text-[#1F1A17]">Permanent Identity Ledger</p>
-          <p className="mt-1">
-            `VoterIdentity` enforcement records cannot be deleted through operational
-            controls. Soft-deleting an operational vote never enables a second vote.
-          </p>
-        </div>
+      </div>
+
+      <div className="rounded-xl border border-[#E5D8C0] bg-[#F3ECDE] px-4 py-3 text-xs text-[#4A4039]">
+        <strong className="text-[#1F1A17]">Smart IP &amp; Device Fraud Policy:</strong>{' '}
+        1–3 distinct accounts per IP = Normal; 4–7 = Suspicious monitoring (genuine shared Wi-Fi
+        never blocked); 8+ accounts per IP or repeated `am_install_id` switching enters Pending
+        Review and is excluded from the official leaderboard unless explicitly approved.
       </div>
 
       {/* Tabs */}
       <div className="inline-flex rounded-lg border border-[#E5D8C0] bg-[#F3ECDE] p-1">
         {(
           [
-            { key: 'votes', label: 'Vote History' },
+            { key: 'votes', label: 'Vote History & Review' },
             { key: 'identities', label: 'Voter Identity Ledger' },
-            { key: 'summary', label: 'Participant Totals' },
+            { key: 'summary', label: 'Counted Totals' },
           ] as const
         ).map((tab) => (
           <button
@@ -288,9 +425,54 @@ export function AdminVotersPage() {
       </div>
 
       {deleteError ? <ErrorBanner message={deleteError} /> : null}
+      {reviewActionError && !reviewTarget ? (
+        <ErrorBanner message={reviewActionError} />
+      ) : null}
 
       {activeTab === 'votes' ? (
         <div className="space-y-4">
+          {/* Fraud & Review Quick Filters */}
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                { key: 'all', label: 'All Votes' },
+                { key: 'normal', label: 'Normal' },
+                {
+                  key: 'suspicious',
+                  label: `Suspicious (${reviewCounts.suspicious})`,
+                },
+                {
+                  key: 'high_risk',
+                  label: `High Risk (${reviewCounts.highRisk})`,
+                },
+                {
+                  key: 'pending_review',
+                  label: `Pending Review (${reviewCounts.pendingReview})`,
+                },
+                {
+                  key: 'reviewed',
+                  label: `Reviewed (${reviewCounts.reviewed})`,
+                },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.key}
+                type="button"
+                onClick={() => {
+                  setFraudFilter(preset.key);
+                  setVotesPage(1);
+                }}
+                className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  fraudFilter === preset.key
+                    ? 'border-[#B4431F] bg-[#B4431F] text-[#FAF6EE]'
+                    : 'border-[#E5D8C0] bg-white text-[#4A4039] hover:border-[#B4431F]'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
           <form
             onSubmit={handleFilterSubmit}
             className="grid gap-3 rounded-xl border border-[#E5D8C0] bg-white p-4 sm:grid-cols-2 lg:grid-cols-5"
@@ -364,11 +546,11 @@ export function AdminVotersPage() {
           ) : null}
 
           {votesLoading ? (
-            <TableSkeleton rows={6} cols={5} />
+            <TableSkeleton rows={6} cols={6} />
           ) : votes.length === 0 ? (
             <EmptyState
               title="No vote records found"
-              description="No votes match the current search or date filters."
+              description="No votes match the current risk, review, search, or date filters."
             />
           ) : (
             <div className="overflow-hidden rounded-xl border border-[#E5D8C0] bg-white">
@@ -376,11 +558,11 @@ export function AdminVotersPage() {
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[#E5D8C0] bg-[#F3ECDE] uppercase tracking-wider text-[#5A4F46]">
                     <tr>
-                      <th className="px-4 py-3">Voter</th>
+                      <th className="px-4 py-3">Voter &amp; Masked IDs</th>
                       <th className="px-4 py-3">Participant</th>
-                      <th className="px-4 py-3">Identity ID</th>
+                      <th className="px-4 py-3">IP &amp; Device Signals</th>
                       <th className="px-4 py-3">Voted At (IST)</th>
-                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Review Status</th>
                       <th className="px-4 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
@@ -390,31 +572,94 @@ export function AdminVotersPage() {
                         <td className="px-4 py-3">
                           <p className="font-semibold text-[#1F1A17]">{v.voterName}</p>
                           <p className="text-[#75685D]">{v.voterEmail}</p>
+                          {v.ipHashPrefix ? (
+                            <p className="mt-0.5 font-mono text-[10px] text-[#75685D]">
+                              IP {v.ipHashPrefix}
+                              {v.installHashPrefix ? ` · Dev ${v.installHashPrefix}` : ''}
+                            </p>
+                          ) : null}
                         </td>
                         <td className="px-4 py-3 font-medium text-[#1F1A17]">
                           {v.influencerName}
                         </td>
-                        <td className="px-4 py-3 font-mono text-[11px] text-[#5A4F46]">
-                          {v.voterIdentityId}
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusBadge
+                              status={v.riskLevel}
+                              label={`${RISK_LABEL_MAP[v.riskLevel] ?? v.riskLevel} (${v.riskScore})`}
+                            />
+                          </div>
+                          <p className="mt-1 text-[11px] text-[#4A4039]">
+                            IP accts: <strong>{v.ipDistinctAccounts24h}</strong>/24h ·{' '}
+                            {v.ipDistinctAccountsLifetime} total · Install:{' '}
+                            <strong>{v.installDistinctAccounts24h}</strong>/24h
+                          </p>
+                          {v.riskSignals.length > 0 ? (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {v.riskSignals.map((sig) => (
+                                <span
+                                  key={sig}
+                                  className="rounded border border-[#E5D8C0] bg-[#FAF6EE] px-1.5 py-0.5 font-mono text-[10px] text-[#5A4F46]"
+                                >
+                                  {sig}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
                         </td>
-                        <td className="px-4 py-3 text-[#4A4039]">
+                        <td className="whitespace-nowrap px-4 py-3 text-[#4A4039]">
                           {formatIstDateTime(v.votedAt)}
                         </td>
                         <td className="px-4 py-3">
                           <StatusBadge
-                            status={v.deletedAt ? 'inactive' : 'active'}
-                            label={v.deletedAt ? 'Archived' : 'Valid'}
+                            status={v.deletedAt ? 'inactive' : v.reviewStatus}
+                            label={
+                              v.deletedAt
+                                ? 'Archived'
+                                : REVIEW_LABEL_MAP[v.reviewStatus] ?? v.reviewStatus
+                            }
                           />
+                          {v.reviewedAt ? (
+                            <p className="mt-1 text-[10px] text-[#75685D]">
+                              Reviewed {formatIstDateTime(v.reviewedAt)}
+                              {v.reviewedByName ? ` by ${v.reviewedByName}` : ''}
+                            </p>
+                          ) : null}
+                          {v.reviewReason ? (
+                            <p className="mt-0.5 text-[10px] text-[#5A4F46]">
+                              {v.reviewReason}
+                            </p>
+                          ) : null}
                         </td>
                         <td className="px-4 py-3 text-right">
                           {!v.deletedAt ? (
-                            <button
-                              type="button"
-                              onClick={() => void initiateSoftDeleteVote(v)}
-                              className="rounded border border-[#B4431F]/40 px-2.5 py-1 font-semibold text-[#8E3012] hover:bg-red-50"
-                            >
-                              Archive
-                            </button>
+                            <div className="inline-flex flex-wrap justify-end gap-1.5">
+                              {v.reviewStatus !== 'approved' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openReviewDialog(v, 'approved')}
+                                  className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-900 hover:bg-emerald-100"
+                                >
+                                  Approve
+                                </button>
+                              ) : null}
+                              {v.reviewStatus !== 'rejected' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openReviewDialog(v, 'rejected')}
+                                  className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 font-semibold text-amber-900 hover:bg-amber-100"
+                                >
+                                  Reject
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() => void initiateSoftDeleteVote(v)}
+                                className="rounded border border-[#B4431F]/40 px-2.5 py-1 font-semibold text-[#8E3012] hover:bg-red-50"
+                              >
+                                Archive
+                              </button>
+                            </div>
                           ) : (
                             <span className="text-[#75685D]">—</span>
                           )}
@@ -498,8 +743,8 @@ export function AdminVotersPage() {
           {participantSummary.length === 0 ? (
             <div className="p-6">
               <EmptyState
-                title="No participant vote totals yet"
-                description="Approved participants with recorded votes appear here."
+                title="No counted participant votes yet"
+                description="Official approved votes per participant appear here (pending review and rejected votes are excluded)."
               />
             </div>
           ) : (
@@ -509,7 +754,7 @@ export function AdminVotersPage() {
                   <tr>
                     <th className="px-4 py-3">Participant</th>
                     <th className="px-4 py-3">Award Category</th>
-                    <th className="px-4 py-3">Active Votes</th>
+                    <th className="px-4 py-3">Official Valid Votes</th>
                     <th className="px-4 py-3">Latest Vote (IST)</th>
                   </tr>
                 </thead>
@@ -536,6 +781,54 @@ export function AdminVotersPage() {
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(reviewTarget)}
+        title={
+          reviewTarget?.decision === 'approved'
+            ? 'Approve Vote for Official Leaderboard?'
+            : 'Reject Flagged Vote?'
+        }
+        description={
+          reviewTarget?.decision === 'approved'
+            ? `Approve vote by ${reviewTarget?.vote.voterName} (${reviewTarget?.vote.voterEmail}) for ${reviewTarget?.vote.influencerName}. It will be counted immediately in the official category leaderboard.`
+            : `Reject vote by ${reviewTarget?.vote.voterName} (${reviewTarget?.vote.voterEmail}) for ${reviewTarget?.vote.influencerName}. It will remain excluded from the official leaderboard while preserving the permanent one-vote ledger.`
+        }
+        confirmLabel={
+          reviewTarget?.decision === 'approved' ? 'Approve Vote' : 'Reject Vote'
+        }
+        tone={reviewTarget?.decision === 'rejected' ? 'danger' : 'primary'}
+        loading={submittingReview}
+        onConfirm={() => void confirmReviewDecision()}
+        onCancel={() => {
+          setReviewTarget(null);
+          setReviewReason('');
+          setReviewActionError(null);
+        }}
+      >
+        <div className="space-y-2">
+          <label
+            htmlFor="vote-review-reason-input"
+            className="block text-xs font-semibold uppercase tracking-wider text-[#4A4039]"
+          >
+            {reviewTarget?.decision === 'rejected'
+              ? 'Rejection Reason (Required) *'
+              : 'Verification Note (Optional)'}
+          </label>
+          <textarea
+            id="vote-review-reason-input"
+            rows={2}
+            value={reviewReason}
+            disabled={submittingReview}
+            onChange={(e) => setReviewReason(e.target.value)}
+            placeholder="Record audit note for this vote review decision..."
+            className="w-full rounded-lg border border-[#E5D8C0] bg-white px-3 py-2 text-xs text-[#1F1A17] focus:border-[#B4431F] focus:outline-none"
+          />
+          {reviewActionError ? (
+            <p className="text-xs font-medium text-[#8E3012]">{reviewActionError}</p>
+          ) : null}
+        </div>
+      </ConfirmDialog>
 
       <ConfirmDialog
         isOpen={Boolean(deleteVoteTarget)}

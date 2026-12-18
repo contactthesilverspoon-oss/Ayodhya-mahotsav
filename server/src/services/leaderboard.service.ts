@@ -8,6 +8,7 @@ import {
 } from '../constants/awards.js';
 import { Influencer } from '../models/Influencer.js';
 import { Vote } from '../models/Vote.js';
+import { recordAuditLog } from './audit.service.js';
 
 export interface LeaderboardEntry {
   rank: number;
@@ -64,7 +65,12 @@ export async function getAuthoritativeAwardLeaderboard(
       voteCount: number;
       latestVoteAt: Date;
     }>([
-      { $match: { deletedAt: null } },
+      {
+        $match: {
+          deletedAt: null,
+          reviewStatus: mongoose.trusted({ $nin: ['pending_review', 'rejected'] }),
+        },
+      },
       {
         $group: {
           _id: '$influencerId',
@@ -203,5 +209,101 @@ export async function getAuthoritativeAwardLeaderboard(
       unassignedParticipants,
       unassignedVotes,
     },
+  };
+}
+
+export interface VoteCountMismatch {
+  influencerId: string;
+  fullName: string;
+  cachedVoteCount: number;
+  authoritativeApprovedCount: number;
+}
+
+/**
+ * Computes authoritative approved non-deleted vote counts per participant directly from `votes`
+ * and optionally repairs drifted cached `Influencer.voteCount` fields without altering any Vote
+ * or VoterIdentity documents.
+ */
+export async function reconcileInfluencerVoteCounts(params: {
+  dryRun?: boolean | undefined;
+  adminId?: string | undefined;
+  ipHash?: string | null | undefined;
+} = {}) {
+  const dryRun = params.dryRun ?? true;
+
+  const [participants, voteAgg] = await Promise.all([
+    Influencer.find({ deletedAt: null })
+      .select('fullName voteCount')
+      .lean(),
+    Vote.aggregate<{ _id: mongoose.Types.ObjectId; voteCount: number }>([
+      {
+        $match: {
+          deletedAt: null,
+          reviewStatus: mongoose.trusted({ $nin: ['pending_review', 'rejected'] }),
+        },
+      },
+      {
+        $group: {
+          _id: '$influencerId',
+          voteCount: { $sum: 1 },
+        },
+      },
+    ]),
+  ]);
+
+  const countByInfluencerId = new Map<string, number>(
+    voteAgg.map((row) => [row._id.toString(), row.voteCount])
+  );
+
+  const mismatches: VoteCountMismatch[] = [];
+  for (const participant of participants) {
+    const authoritativeCount =
+      countByInfluencerId.get(participant._id.toString()) ?? 0;
+    if (participant.voteCount !== authoritativeCount) {
+      mismatches.push({
+        influencerId: participant._id.toString(),
+        fullName: participant.fullName,
+        cachedVoteCount: participant.voteCount,
+        authoritativeApprovedCount: authoritativeCount,
+      });
+    }
+  }
+
+  let updatedCount = 0;
+  if (!dryRun && mismatches.length > 0) {
+    await Promise.all(
+      mismatches.map((m) =>
+        Influencer.updateOne(
+          { _id: m.influencerId },
+          { $set: { voteCount: m.authoritativeApprovedCount } }
+        )
+      )
+    );
+    updatedCount = mismatches.length;
+  }
+
+  if (!dryRun && params.adminId) {
+    await recordAuditLog({
+      actorId: params.adminId,
+      actorRole: 'admin',
+      action: 'VOTE_COUNTS_RECONCILED',
+      targetType: 'Influencer',
+      targetId: null,
+      outcome: 'success',
+      metadata: {
+        totalParticipants: participants.length,
+        mismatchedCount: mismatches.length,
+        updatedCount,
+      },
+      ipHash: params.ipHash ?? null,
+    });
+  }
+
+  return {
+    dryRun,
+    totalParticipants: participants.length,
+    mismatchedCount: mismatches.length,
+    updatedCount,
+    mismatches,
   };
 }

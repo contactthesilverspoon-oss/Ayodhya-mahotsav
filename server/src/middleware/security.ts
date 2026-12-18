@@ -10,6 +10,7 @@ import { AppError } from './errorHandler.js';
 import {
   generateRandomToken,
   hmacSha256,
+  normalizeIpAddress,
   signToken,
   timingSafeEqualHex,
   verifySignedToken,
@@ -58,7 +59,7 @@ export function createCorsMiddleware(allowedOrigins: string[]): RequestHandler {
 }
 
 export function resolveTrustedClientIp(req: Request, env?: AppEnv): string {
-  const baseIp = req.ip || 'unknown';
+  const baseIp = normalizeIpAddress(req.ip);
   if (!env?.netlifyProxySecret) {
     return baseIp;
   }
@@ -95,7 +96,7 @@ export function resolveTrustedClientIp(req: Request, env?: AppEnv): string {
 
     const nfClientIp = req.header('x-nf-client-connection-ip')?.trim();
     if (nfClientIp && net.isIP(nfClientIp) !== 0) {
-      return nfClientIp;
+      return normalizeIpAddress(nfClientIp);
     }
 
     // Verified Netlify signed fallback when x-nf-client-connection-ip is omitted:
@@ -109,7 +110,7 @@ export function resolveTrustedClientIp(req: Request, env?: AppEnv): string {
       const netlifyClientHopIdx = hops.length - 1 - env.trustProxy;
       const candidate = netlifyClientHopIdx >= 0 ? hops[netlifyClientHopIdx] : undefined;
       if (candidate && net.isIP(candidate) !== 0) {
-        return candidate;
+        return normalizeIpAddress(candidate);
       }
     }
   } catch {

@@ -21,6 +21,10 @@ interface OverviewResponse {
     rejectedRegistrations: number;
     totalVotes: number;
     votesToday: number;
+    pendingReviewVotes?: number;
+    rejectedVotes?: number;
+    suspiciousVotes?: number;
+    highRiskVotes?: number;
     totalVoterIdentities: number;
     duplicateVoteAttempts: number;
     blockedTurnstileAttempts: number;
@@ -127,8 +131,16 @@ export function AdminOverviewPage() {
               { label: 'Approved Participants', value: data.metrics.approvedInfluencers },
               { label: 'Pending Registrations', value: data.metrics.pendingRegistrations },
               { label: 'Rejected Registrations', value: data.metrics.rejectedRegistrations },
-              { label: 'Total Successful Votes', value: data.metrics.totalVotes },
+              { label: 'Total Official Votes', value: data.metrics.totalVotes },
               { label: 'Votes Received Today (IST)', value: data.metrics.votesToday },
+              {
+                label: 'Votes Pending Review',
+                value: data.metrics.pendingReviewVotes ?? 0,
+              },
+              {
+                label: 'High-Risk Votes Detected',
+                value: data.metrics.highRiskVotes ?? 0,
+              },
               { label: 'Verified Voter Identities', value: data.metrics.totalVoterIdentities },
               { label: 'Duplicate Attempts Blocked', value: data.metrics.duplicateVoteAttempts },
               { label: 'Turnstile Blocks', value: data.metrics.blockedTurnstileAttempts },

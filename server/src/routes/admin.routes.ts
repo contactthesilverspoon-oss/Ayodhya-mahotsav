@@ -34,8 +34,12 @@ import {
   verifyArchiveBatchFile,
 } from '../services/export.service.js';
 import type { ArchiveStorageDriver } from '../services/archiveStorage.service.js';
-import { getAuthoritativeAwardLeaderboard } from '../services/leaderboard.service.js';
+import {
+  getAuthoritativeAwardLeaderboard,
+  reconcileInfluencerVoteCounts,
+} from '../services/leaderboard.service.js';
 import { resolveStaffActorsByIds } from '../services/staffLookup.service.js';
+import { reviewVoteDecision } from '../services/vote.service.js';
 import { invalidatePublicInfluencerCache } from './public.routes.js';
 import { hashPassword } from '../utils/crypto.js';
 import {
@@ -96,6 +100,18 @@ const rejectInfluencerSchema = z.object({
   reason: z.string().trim().min(3).max(500),
 });
 
+const reviewVoteSchema = z.object({
+  decision: z.enum(['approved', 'rejected']),
+  expectedStatus: z.enum(['approved', 'pending_review', 'rejected']).optional(),
+  reason: z.string().trim().max(500).optional(),
+});
+
+const reconcileVotesSchema = z
+  .object({
+    dryRun: z.boolean().default(true),
+  })
+  .optional();
+
 const approveInfluencerSchema = z
   .object({
     awardCategory: z.enum(AWARD_CATEGORIES).optional(),
@@ -151,6 +167,10 @@ export function createAdminRouter(
         rejectedCount,
         totalVotes,
         votesToday,
+        pendingReviewVotes,
+        rejectedVotes,
+        suspiciousVotes,
+        highRiskVotes,
         totalVoterIdentities,
         duplicateVoteAttempts,
         blockedTurnstileAttempts,
@@ -165,10 +185,21 @@ export function createAdminRouter(
         Influencer.countDocuments({ approvalStatus: 'approved', deletedAt: null }),
         Influencer.countDocuments({ approvalStatus: 'pending', deletedAt: null }),
         Influencer.countDocuments({ approvalStatus: 'rejected', deletedAt: null }),
-        Vote.countDocuments({ deletedAt: null }),
         Vote.countDocuments({
           deletedAt: null,
+          reviewStatus: mongoose.trusted({ $nin: ['pending_review', 'rejected'] }),
+        }),
+        Vote.countDocuments({
+          deletedAt: null,
+          reviewStatus: mongoose.trusted({ $nin: ['pending_review', 'rejected'] }),
           votedAt: mongoose.trusted({ $gte: todayStart }),
+        }),
+        Vote.countDocuments({ deletedAt: null, reviewStatus: 'pending_review' }),
+        Vote.countDocuments({ deletedAt: null, reviewStatus: 'rejected' }),
+        Vote.countDocuments({ deletedAt: null, riskLevel: 'suspicious' }),
+        Vote.countDocuments({
+          deletedAt: null,
+          riskLevel: mongoose.trusted({ $in: ['high_risk', 'critical'] }),
         }),
         VoterIdentity.countDocuments({}),
         AuditLog.countDocuments({
@@ -204,6 +235,10 @@ export function createAdminRouter(
           rejectedRegistrations: rejectedCount,
           totalVotes,
           votesToday,
+          pendingReviewVotes,
+          rejectedVotes,
+          suspiciousVotes,
+          highRiskVotes,
           totalVoterIdentities,
           duplicateVoteAttempts,
           blockedTurnstileAttempts,
@@ -923,11 +958,55 @@ export function createAdminRouter(
       const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 25) || 25));
       const actionParam =
         typeof req.query.action === 'string' ? req.query.action.trim() : 'all';
+      const riskLevelParam =
+        typeof req.query.riskLevel === 'string' ? req.query.riskLevel.trim() : 'all';
+      const reviewStatusParam =
+        typeof req.query.reviewStatus === 'string'
+          ? req.query.reviewStatus.trim()
+          : 'all';
 
-      const filter: Record<string, unknown> = {};
+      const andClauses: Record<string, unknown>[] = [];
       if (actionParam === 'flag' || actionParam === 'allow') {
-        filter.action = actionParam;
+        andClauses.push({ action: actionParam });
       }
+
+      if (riskLevelParam !== 'all' && riskLevelParam.length > 0) {
+        const requestedLevels = riskLevelParam
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) =>
+            ['normal', 'suspicious', 'high_risk', 'critical'].includes(s)
+          );
+        if (requestedLevels.length > 0) {
+          if (requestedLevels.includes('normal')) {
+            andClauses.push({
+              $or: [
+                { riskLevel: mongoose.trusted({ $in: requestedLevels }) },
+                { riskLevel: mongoose.trusted({ $exists: false }) },
+              ],
+            });
+          } else {
+            andClauses.push({
+              riskLevel: mongoose.trusted({ $in: requestedLevels }),
+            });
+          }
+        }
+      }
+
+      if (reviewStatusParam === 'reviewed') {
+        andClauses.push({
+          reviewStatus: mongoose.trusted({ $in: ['approved', 'rejected'] }),
+        });
+      } else if (
+        ['not_required', 'pending_review', 'approved', 'rejected'].includes(
+          reviewStatusParam
+        )
+      ) {
+        andClauses.push({ reviewStatus: reviewStatusParam });
+      }
+
+      const filter: Record<string, unknown> =
+        andClauses.length > 0 ? { $and: andClauses } : {};
 
       const [items, total] = await Promise.all([
         DeviceRiskRecord.find(filter)
@@ -966,8 +1045,17 @@ export function createAdminRouter(
           return {
             id: r._id.toString(),
             riskScore: r.riskScore,
+            riskLevel: r.riskLevel ?? 'normal',
             riskSignals: r.riskSignals,
             action: r.action,
+            reviewStatus: r.reviewStatus ?? 'not_required',
+            ipHashPrefix: r.ipHash ? `${r.ipHash.slice(0, 12)}...` : null,
+            installHashPrefix: r.installIdHash
+              ? `${r.installIdHash.slice(0, 12)}...`
+              : null,
+            ipDistinctAccounts24h: r.ipDistinctAccounts24h ?? 1,
+            ipDistinctAccountsLifetime: r.ipDistinctAccountsLifetime ?? 1,
+            installDistinctAccounts24h: r.installDistinctAccounts24h ?? 1,
             influencerId: r.influencerId?.toString() ?? null,
             influencerName: inf?.fullName ?? null,
             createdAt: r.createdAt.toISOString(),
@@ -999,14 +1087,22 @@ export function createAdminRouter(
         typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : '';
       const dateToParam =
         typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() : '';
+      const riskLevelParam =
+        typeof req.query.riskLevel === 'string' ? req.query.riskLevel.trim() : 'all';
+      const reviewStatusParam =
+        typeof req.query.reviewStatus === 'string'
+          ? req.query.reviewStatus.trim()
+          : 'all';
 
-      const filter: Record<string, unknown> = {};
+      const andClauses: Record<string, unknown>[] = [];
       if (!includeDeleted) {
-        filter.deletedAt = null;
+        andClauses.push({ deletedAt: null });
       }
 
       if (influencerIdParam && mongoose.isValidObjectId(influencerIdParam)) {
-        filter.influencerId = new mongoose.Types.ObjectId(influencerIdParam);
+        andClauses.push({
+          influencerId: new mongoose.Types.ObjectId(influencerIdParam),
+        });
       }
 
       if (dateFromParam || dateToParam) {
@@ -1020,25 +1116,77 @@ export function createAdminRouter(
           if (!Number.isNaN(to.getTime())) range.$lte = to;
         }
         if (Object.keys(range).length > 0) {
-          filter.votedAt = mongoose.trusted(range);
+          andClauses.push({ votedAt: mongoose.trusted(range) });
         }
+      }
+
+      if (riskLevelParam !== 'all' && riskLevelParam.length > 0) {
+        const requestedLevels = riskLevelParam
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) =>
+            ['normal', 'suspicious', 'high_risk', 'critical'].includes(s)
+          );
+        if (requestedLevels.length > 0) {
+          if (requestedLevels.includes('normal')) {
+            andClauses.push({
+              $or: [
+                { riskLevel: mongoose.trusted({ $in: requestedLevels }) },
+                { riskLevel: mongoose.trusted({ $exists: false }) },
+              ],
+            });
+          } else {
+            andClauses.push({
+              riskLevel: mongoose.trusted({ $in: requestedLevels }),
+            });
+          }
+        }
+      }
+
+      if (reviewStatusParam === 'pending_review') {
+        andClauses.push({ reviewStatus: 'pending_review' });
+      } else if (reviewStatusParam === 'reviewed') {
+        andClauses.push({ reviewedAt: mongoose.trusted({ $ne: null }) });
+      } else if (reviewStatusParam === 'approved') {
+        andClauses.push({
+          $or: [
+            { reviewStatus: 'approved' },
+            { reviewStatus: mongoose.trusted({ $exists: false }) },
+          ],
+        });
+      } else if (reviewStatusParam === 'rejected') {
+        andClauses.push({ reviewStatus: 'rejected' });
       }
 
       if (searchParam.length > 0) {
         if (mongoose.isValidObjectId(searchParam)) {
           const objId = new mongoose.Types.ObjectId(searchParam);
-          filter.$or = [{ _id: objId }, { voterIdentityId: objId }];
+          andClauses.push({ $or: [{ _id: objId }, { voterIdentityId: objId }] });
         } else {
           const rx = new RegExp(escapeRegExp(searchParam.slice(0, 80)), 'i');
-          filter.$or = [
-            { voterName: rx },
-            { voterEmail: rx },
-            { influencerNameSnapshot: rx },
-          ];
+          andClauses.push({
+            $or: [
+              { voterName: rx },
+              { voterEmail: rx },
+              { influencerNameSnapshot: rx },
+            ],
+          });
         }
       }
 
-      const [items, total, duplicateAttemptCount, participantSummary] = await Promise.all([
+      const filter: Record<string, unknown> =
+        andClauses.length > 0 ? { $and: andClauses } : {};
+
+      const [
+        items,
+        total,
+        duplicateAttemptCount,
+        participantSummary,
+        pendingReviewCount,
+        suspiciousCount,
+        highRiskCount,
+        reviewedCount,
+      ] = await Promise.all([
         Vote.find(filter)
           .sort({ votedAt: -1 })
           .skip((page - 1) * limit)
@@ -1056,7 +1204,12 @@ export function createAdminRouter(
           voteCount: number;
           latestVoteAt: Date;
         }>([
-          { $match: { deletedAt: null } },
+          {
+            $match: {
+              deletedAt: null,
+              reviewStatus: mongoose.trusted({ $nin: ['pending_review', 'rejected'] }),
+            },
+          },
           {
             $group: {
               _id: '$influencerId',
@@ -1068,7 +1221,23 @@ export function createAdminRouter(
           { $sort: { voteCount: -1 } },
           { $limit: 50 },
         ]),
+        Vote.countDocuments({ deletedAt: null, reviewStatus: 'pending_review' }),
+        Vote.countDocuments({ deletedAt: null, riskLevel: 'suspicious' }),
+        Vote.countDocuments({
+          deletedAt: null,
+          riskLevel: mongoose.trusted({ $in: ['high_risk', 'critical'] }),
+        }),
+        Vote.countDocuments({
+          deletedAt: null,
+          reviewedAt: mongoose.trusted({ $ne: null }),
+        }),
       ]);
+
+      const reviewerMap = await resolveStaffActorsByIds(
+        items
+          .map((v) => v.reviewedByAdminId?.toString())
+          .filter((id): id is string => typeof id === 'string')
+      );
 
       const summaryIds = participantSummary.map((p) => p._id);
       const summaryInfluencers =
@@ -1088,18 +1257,43 @@ export function createAdminRouter(
 
       res.json({
         ok: true,
-        items: items.map((v) => ({
-          id: v._id.toString(),
-          voterIdentityId: v.voterIdentityId.toString(),
-          voterName: v.voterName,
-          voterEmail: v.voterEmail,
-          influencerId: v.influencerId.toString(),
-          influencerName: v.influencerNameSnapshot,
-          exportBatchId: v.exportBatchId ? v.exportBatchId.toString() : null,
-          votedAt: v.votedAt.toISOString(),
-          deletedAt: v.deletedAt ? v.deletedAt.toISOString() : null,
-        })),
+        items: items.map((v) => {
+          const reviewer = v.reviewedByAdminId
+            ? reviewerMap.get(v.reviewedByAdminId.toString())
+            : undefined;
+          return {
+            id: v._id.toString(),
+            voterIdentityId: v.voterIdentityId.toString(),
+            voterName: v.voterName,
+            voterEmail: v.voterEmail,
+            influencerId: v.influencerId.toString(),
+            influencerName: v.influencerNameSnapshot,
+            reviewStatus: v.reviewStatus ?? 'approved',
+            riskLevel: v.riskLevel ?? 'normal',
+            riskScore: v.riskScore ?? 0,
+            riskSignals: v.riskSignals ?? [],
+            ipHashPrefix: v.ipHash ? `${v.ipHash.slice(0, 12)}...` : null,
+            installHashPrefix: v.installIdHash
+              ? `${v.installIdHash.slice(0, 12)}...`
+              : null,
+            ipDistinctAccounts24h: v.ipDistinctAccounts24h ?? 1,
+            ipDistinctAccountsLifetime: v.ipDistinctAccountsLifetime ?? 1,
+            installDistinctAccounts24h: v.installDistinctAccounts24h ?? 1,
+            reviewedAt: v.reviewedAt ? v.reviewedAt.toISOString() : null,
+            reviewedByName: reviewer?.name ?? null,
+            reviewReason: v.reviewReason ?? null,
+            exportBatchId: v.exportBatchId ? v.exportBatchId.toString() : null,
+            votedAt: v.votedAt.toISOString(),
+            deletedAt: v.deletedAt ? v.deletedAt.toISOString() : null,
+          };
+        }),
         duplicateAttemptCount,
+        reviewCounts: {
+          pendingReview: pendingReviewCount,
+          suspicious: suspiciousCount,
+          highRisk: highRiskCount,
+          reviewed: reviewedCount,
+        },
         participantSummary: participantSummary.map((p) => ({
           influencerId: p._id.toString(),
           influencerName: p.influencerName,
@@ -1113,6 +1307,45 @@ export function createAdminRouter(
           total,
           totalPages: Math.max(1, Math.ceil(total / limit)),
         },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/votes/:id/review', async (req, res, next) => {
+    try {
+      const parsed = reviewVoteSchema.parse(req.body ?? {});
+      const updated = await reviewVoteDecision({
+        voteId: String(req.params.id ?? ''),
+        decision: parsed.decision,
+        expectedStatus: parsed.expectedStatus,
+        adminId: req.staffUser!.id,
+        reason: parsed.reason,
+        ipHash: req.ipHash ?? null,
+      });
+
+      res.json({
+        ok: true,
+        vote: updated,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/votes/reconcile', async (req, res, next) => {
+    try {
+      const parsed = reconcileVotesSchema.parse(req.body ?? {});
+      const report = await reconcileInfluencerVoteCounts({
+        dryRun: parsed?.dryRun ?? true,
+        adminId: req.staffUser!.id,
+        ipHash: req.ipHash ?? null,
+      });
+
+      res.json({
+        ok: true,
+        reconciliation: report,
       });
     } catch (err) {
       next(err);
