@@ -59,6 +59,7 @@ const envSchema = z
     CLOUDINARY_API_KEY: optionalNonEmptyString,
     CLOUDINARY_API_SECRET: optionalNonEmptyString,
     TURNSTILE_SECRET_KEY: optionalNonEmptyString,
+    NETLIFY_PROXY_SECRET: optionalNonEmptyString,
 
     ARCHIVE_STORAGE_ENDPOINT: optionalNonEmptyString,
     ARCHIVE_STORAGE_REGION: z.string().trim().min(1).default('auto'),
@@ -194,6 +195,7 @@ export interface AppEnv {
   cloudinaryConfigured: boolean;
   turnstileSecretKey: string | undefined;
   turnstileConfigured: boolean;
+  netlifyProxySecret: string | undefined;
 
   archiveStorageEndpoint: string | undefined;
   archiveStorageRegion: string;
@@ -265,6 +267,7 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
     ),
     turnstileSecretKey: data.TURNSTILE_SECRET_KEY,
     turnstileConfigured: Boolean(data.TURNSTILE_SECRET_KEY),
+    netlifyProxySecret: data.NETLIFY_PROXY_SECRET,
 
     archiveStorageEndpoint: data.ARCHIVE_STORAGE_ENDPOINT,
     archiveStorageRegion: data.ARCHIVE_STORAGE_REGION,

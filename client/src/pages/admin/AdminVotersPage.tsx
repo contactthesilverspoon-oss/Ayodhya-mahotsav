@@ -12,6 +12,8 @@ import {
   apiClient,
   formatIstDateTime,
   getApiErrorMessage,
+  istDateEndIso,
+  istDateStartIso,
 } from '../../lib/api';
 
 type VotersTab = 'votes' | 'identities' | 'summary';
@@ -98,8 +100,8 @@ export function AdminVotersPage() {
           includeDeleted: includeDeleted ? 'true' : 'false',
           ...(searchQuery ? { search: searchQuery } : {}),
           ...(influencerFilter ? { influencerId: influencerFilter } : {}),
-          ...(dateFrom ? { dateFrom: new Date(dateFrom).toISOString() } : {}),
-          ...(dateTo ? { dateTo: new Date(`${dateTo}T23:59:59`).toISOString() } : {}),
+          ...(dateFrom ? { dateFrom: istDateStartIso(dateFrom) } : {}),
+          ...(dateTo ? { dateTo: istDateEndIso(dateTo) } : {}),
         },
       });
       setVotes(res.data.items);

@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import cors from 'cors';
-import { rateLimit } from 'express-rate-limit';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
+import jwt from 'jsonwebtoken';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { AppEnv } from '../config/env.js';
 import { AppError } from './errorHandler.js';
@@ -55,11 +57,52 @@ export function createCorsMiddleware(allowedOrigins: string[]): RequestHandler {
   });
 }
 
-export function createBaseApiLimiter(): RequestHandler {
+export function resolveTrustedClientIp(req: Request, env?: AppEnv): string {
+  const baseIp = req.ip || 'unknown';
+  if (!env?.netlifyProxySecret) {
+    return baseIp;
+  }
+
+  const signedHeader = req.header('x-nf-sign');
+  if (typeof signedHeader !== 'string' || signedHeader.length === 0) {
+    return baseIp;
+  }
+
+  try {
+    const verified = jwt.verify(signedHeader, env.netlifyProxySecret, {
+      algorithms: ['HS256'],
+    });
+
+    if (verified && typeof verified === 'object' && 'site_url' in verified) {
+      const rawSiteUrl = String((verified as { site_url?: unknown }).site_url ?? '')
+        .trim()
+        .replace(/\/+$/, '');
+      if (
+        rawSiteUrl.length > 0 &&
+        env.allowedOrigins.length > 0 &&
+        !env.allowedOrigins.includes(rawSiteUrl)
+      ) {
+        return baseIp;
+      }
+    }
+
+    const forwardedIp = req.header('x-nf-client-connection-ip')?.trim();
+    if (forwardedIp && net.isIP(forwardedIp) !== 0) {
+      return forwardedIp;
+    }
+  } catch {
+    return baseIp;
+  }
+
+  return baseIp;
+}
+
+export function createBaseApiLimiter(env?: AppEnv): RequestHandler {
   return rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 300,
     skip: (req) => req.path === '/health',
+    keyGenerator: (req) => ipKeyGenerator(resolveTrustedClientIp(req, env), 56),
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     message: {
@@ -72,10 +115,11 @@ export function createBaseApiLimiter(): RequestHandler {
   });
 }
 
-export function createAuthRateLimiter(): RequestHandler {
+export function createAuthRateLimiter(env?: AppEnv): RequestHandler {
   return rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 20,
+    keyGenerator: (req) => ipKeyGenerator(resolveTrustedClientIp(req, env), 56),
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     message: {
@@ -88,10 +132,11 @@ export function createAuthRateLimiter(): RequestHandler {
   });
 }
 
-export function createVoteRateLimiter(): RequestHandler {
+export function createVoteRateLimiter(env?: AppEnv): RequestHandler {
   return rateLimit({
     windowMs: 10 * 60 * 1000,
     limit: 25,
+    keyGenerator: (req) => ipKeyGenerator(resolveTrustedClientIp(req, env), 56),
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     message: {
@@ -192,7 +237,9 @@ export function createCsrfMiddleware(env: AppEnv): RequestHandler {
 
 export function createIpHashMiddleware(env: AppEnv): RequestHandler {
   return (req: Request, _res: Response, next: NextFunction) => {
-    req.ipHash = hmacSha256(env.ipHashSalt, req.ip || 'unknown');
+    const trustedIp = resolveTrustedClientIp(req, env);
+    req.trustedClientIp = trustedIp;
+    req.ipHash = hmacSha256(env.ipHashSalt, trustedIp);
     next();
   };
 }

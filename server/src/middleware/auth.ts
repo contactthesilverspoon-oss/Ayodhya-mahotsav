@@ -23,6 +23,7 @@ declare global {
   namespace Express {
     interface Request {
       ipHash?: string;
+      trustedClientIp?: string;
       staffUser?: AuthenticatedStaffUser;
       voter?: VoterTokenPayload;
     }

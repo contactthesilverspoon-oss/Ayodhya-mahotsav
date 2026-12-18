@@ -25,6 +25,13 @@ export function notFoundHandler(_req: Request, res: Response): void {
 
 export function createErrorHandler(isProduction: boolean) {
   return (err: unknown, _req: Request, res: Response, _next: NextFunction): void => {
+    if (res.headersSent) {
+      const msg = err instanceof Error ? err.message : 'Stream interrupted after headers sent';
+      console.error(`[error] Post-headers error: ${msg}`);
+      res.end();
+      return;
+    }
+
     if (err instanceof ZodError) {
       res.status(400).json({
         ok: false,

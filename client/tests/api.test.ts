@@ -5,6 +5,8 @@ import {
   formatIstDateTime,
   getApiErrorCode,
   getApiErrorMessage,
+  istDateEndIso,
+  istDateStartIso,
 } from '../src/lib/api';
 
 describe('Stage 3 Client API & Formatting Helpers', () => {
@@ -13,6 +15,10 @@ describe('Stage 3 Client API & Formatting Helpers', () => {
     expect(formatIstDateTime('not-a-date')).toBe('—');
     const formatted = formatIstDateTime('2026-12-18T00:00:00+05:30');
     expect(formatted).toContain('2026');
+
+    expect(istDateStartIso('2026-12-18')).toBe('2026-12-17T18:30:00.000Z');
+    expect(istDateEndIso('2027-01-06')).toBe('2027-01-06T18:29:59.999Z');
+    expect(istDateStartIso('invalid')).toBeUndefined();
   });
 
   it('extracts backend error messages and codes safely', () => {

@@ -60,6 +60,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ### Backend (`server/.env` — Render)
 - **Database:** `MONGODB_URI` (Atlas Replica Set URI required for ACID multi-document transactions), `MONGODB_DB_NAME` (`ayodhya_mahotsav`)
 - **CORS / Hosting:** `CLIENT_ORIGIN` (comma-separated Netlify origin(s), no trailing slash), `TRUST_PROXY=1`, `PORT=5000`, `NODE_ENV=production`
+- **Optional Signed Netlify Proxy Secret:** `NETLIFY_PROXY_SECRET` (only used when matching `signed = "NETLIFY_PROXY_SECRET"` is configured on Netlify Runtime so Express cryptographically verifies `x-nf-sign` HS256 JWTs before trusting `x-nf-client-connection-ip`; without this, Express uses strictly hop-bounded `req.ip`)
 - **Cryptographic Secrets (>= 32 chars each):**
   - `STAFF_JWT_SECRET`, `VOTER_JWT_SECRET`, `COOKIE_SECRET`, `CSRF_SECRET`
   - `VOTER_IDENTITY_HMAC_SECRET`, `ACCESS_CODE_HMAC_SECRET`, `DEVICE_HMAC_SECRET`, `IP_HASH_SALT`
@@ -71,7 +72,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - **Seed Admin CLI (`npm run seed:admin`):** `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD`, `INITIAL_ADMIN_NAME`
 
 ### Frontend (`client/.env` — Netlify)
-- `VITE_API_BASE_URL` (e.g. `https://your-api.onrender.com/api`)
+- `VITE_API_BASE_URL=/api` (routed same-origin through `client/netlify.toml` + `client/public/_redirects` proxy `/api/* -> https://ayodhya-mahotsav.onrender.com/api/:splat`, and local `client/vite.config.ts` dev proxy)
 - `VITE_GOOGLE_CLIENT_ID` (matches backend `GOOGLE_CLIENT_ID`)
 - `VITE_TURNSTILE_SITE_KEY` (Cloudflare Turnstile public site key)
 - `VITE_CLOUDINARY_CLOUD_NAME` (matches backend `CLOUDINARY_CLOUD_NAME`)
@@ -111,6 +112,22 @@ npm run dev            # Development server on http://localhost:5173
 ```
 
 ### Known Platform Constraints & Security Boundaries
+- **Same-Origin Cookies & Shared Netlify POP IPs:** Frontend requests target same-origin `/api/*`, setting `SameSite=Lax; Secure; HttpOnly` first-party cookies (`am_csrf_secret`, `am_staff_session`, `am_voter_session`, `am_install_id`). Without `NETLIFY_PROXY_SECRET` (`x-nf-sign`) configured on both Netlify Runtime and Render, Render treats each regional Netlify edge POP IP as the direct hop under `TRUST_PROXY=1`; enable signed proxy redirects (`signed = "NETLIFY_PROXY_SECRET"`) before high concurrent regional voting spikes so rate limiters isolate per-visitor IPs without trusting spoofable headers.
 - **Durable Archive Storage (`ARCHIVE_STORAGE_*`):** [`archiveStorage.service.ts`](server/src/services/archiveStorage.service.ts) streams checksum-verified batch archives to Cloudflare R2 / Amazon S3 via AWS SigV4 when `ARCHIVE_STORAGE_*` variables are configured. Without those credentials, batches fall back to local ephemeral `server/exports_archive/` (which resets on Render instance restarts).
 - **Identity & Device Risk Boundaries:** Google `sub` identifies a Google account (not proof of one physical person), and browser installation cookies + coarse browser signals are probabilistic anti-abuse telemetry rather than physical hardware IDs (for instance, separate browsers or cleared Incognito sessions cannot be deterministically linked as one phone).
 - **Load Capacity:** Staging `k6` scripts and an isolated local benchmark script live in `load-tests/` (`k6-public-reads.js`, `k6-vote-stress.js`, `run-local-benchmark.mjs`). Single-node Render + low-tier Atlas clusters require CDN edge caching (`Cache-Control`) for `100,000` concurrent readers and multi-instance scaling + Redis rate limiting for `10,000` simultaneous voters.
+- **Uptime Monitoring:** Configure UptimeRobot HTTP(s) monitors targeting `/api/health` (`200 ok`), remembering that on Render Free instances cold starts/sleep limits may still apply depending on Render plan rules.
+
+---
+
+## Admin Operating Guide & Disaster Recovery
+
+1. **Admin Login (`/admin/login`):** Sign in with the seeded administrator account (`am_staff_session` HTTP-only cookie + CSRF). Repeated wrong logins lock the account cleanly (`423 ACCOUNT_LOCKED`, audit-logged).
+2. **Mediator Access Codes (`/admin/codes` or `/mediator/codes`):** Issue single-use codes (`AYM-XXXX-...`), copy once upon creation, monitor redemption/expiry, and revoke unused codes anytime. Mediators cannot approve participants, edit awards, view exports, or pause voting.
+3. **Participant Review, Approval & Category Correction (`/admin/influencers`):** Inspect registration photos (`Cloudinary`), Instagram URLs, contact info, and chosen award category (`Best Influencer Award`, `Best Vlogger Award`, `Best Content Creator Award`). Admins may adjust categories before approving or post-approval (every edit writes `INFLUENCER_CATEGORY_CHANGED` with old/new values and admin identity), toggle voting links (`/vote/:slug`), or soft-archive entries.
+4. **Awards & Winners Leaderboard (`/admin/awards`):** Computes live standings directly from active `Vote` documents grouped by `Influencer.awardCategory` in MongoDB, highlights the active approved leader (`Winner` once closed on 6 Jan 2027 23:59:59 IST), and keeps `Unassigned` legacy entries isolated for manual review.
+5. **Exports & Data Controls (`/admin/exports`):** Download streaming CSV or multi-sheet `.xlsx` reports (`complete_report`, `leaderboard`, `votes`, `voters`, etc.) with formula-injection protection. `VoterIdentity` enforcement records are permanently locked against deletion (`403 LEDGER_PROTECTED`).
+6. **Event Pause / Resume (`/admin/event`):** Pause immediately returns `403 EVENT_PAUSED` across all vote submissions while preserving read-only leaderboards; public `/vote/:slug` responses automatically stop accepting votes at `2027-01-06T23:59:59+05:30`.
+7. **Emergency Incident Response & MongoDB Recovery:**
+   - Pause voting immediately via `/admin/event` if active abuse is investigated, then inspect `/admin/audit-logs`, `/admin/device-risk`, and `/admin/voters`.
+   - Scheduled/manual backups via `mongodump` preserve BSON documents plus `.metadata.json` unique indexes (`googleSubHash_1`, `voterIdentityId_1`, `voteId_1`, `codeHash_1`, `slug_1`). Verify `.bson` integrity using `bsondump`, restore to an isolated staging database first with `mongorestore --uri <staging-uri> --drop --nsInclude="ayodhya_mahotsav.*" <backup-dir>`, and confirm document counts + unique indexes before promoting to production.

@@ -12,6 +12,7 @@ import {
   apiClient,
   formatIstDateTime,
   getApiErrorMessage,
+  istDateEndIso,
 } from '../../lib/api';
 
 type DatasetOption =
@@ -190,8 +191,8 @@ export function AdminExportsPage() {
         {
           resource: delResource,
           mode: delMode,
-          ...(delBeforeDate
-            ? { filter: { beforeDate: new Date(`${delBeforeDate}T23:59:59`).toISOString() } }
+          ...(delBeforeDate && istDateEndIso(delBeforeDate)
+            ? { filter: { beforeDate: istDateEndIso(delBeforeDate) } }
             : {}),
         }
       );
@@ -217,8 +218,8 @@ export function AdminExportsPage() {
         confirmCount: preview.affectedCount,
         ...(delMode === 'permanent' ? { permanentConfirm: delPermText.trim() } : {}),
         reason: delReason.trim(),
-        ...(delBeforeDate
-          ? { filter: { beforeDate: new Date(`${delBeforeDate}T23:59:59`).toISOString() } }
+        ...(delBeforeDate && istDateEndIso(delBeforeDate)
+          ? { filter: { beforeDate: istDateEndIso(delBeforeDate) } }
           : {}),
       });
       setConfirmOpen(false);

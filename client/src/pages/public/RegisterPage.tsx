@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { clientEnv } from '../../config/env';
 import { AWARD_CATEGORIES, type AwardCategory } from '../../constants/awards';
 import { apiClient, getApiErrorMessage } from '../../lib/api';
@@ -36,6 +36,15 @@ export function RegisterPage() {
 
   // Photo upload
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const photoPreviewRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (photoPreviewRef.current) {
+        URL.revokeObjectURL(photoPreviewRef.current);
+      }
+    };
+  }, []);
   const [uploadedPhotoUrl, setUploadedPhotoUrl] = useState('');
   const [uploadedPhotoPublicId, setUploadedPhotoPublicId] = useState('');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -99,7 +108,11 @@ export function RegisterPage() {
       return;
     }
 
+    if (photoPreviewRef.current) {
+      URL.revokeObjectURL(photoPreviewRef.current);
+    }
     const localPreview = URL.createObjectURL(file);
+    photoPreviewRef.current = localPreview;
     setPhotoPreviewUrl(localPreview);
     setUploadingPhoto(true);
     setUploadedPhotoUrl('');
@@ -163,8 +176,23 @@ export function RegisterPage() {
       setSubmitError('Please upload a profile photograph before submitting.');
       return;
     }
-    if (!instagramUrl.trim().startsWith('https://')) {
-      setSubmitError('Instagram URL must start with https:// (e.g. https://instagram.com/handle).');
+    let validInstagram = false;
+    try {
+      const parsedIg = new URL(instagramUrl.trim());
+      const host = parsedIg.hostname.toLowerCase();
+      validInstagram =
+        parsedIg.protocol === 'https:' &&
+        (host === 'instagram.com' ||
+          host === 'www.instagram.com' ||
+          host === 'instagr.am') &&
+        parsedIg.pathname.replace(/\/+$/, '').length > 0;
+    } catch {
+      validInstagram = false;
+    }
+    if (!validInstagram) {
+      setSubmitError(
+        'Instagram URL must be a valid https://www.instagram.com/<handle> profile link.'
+      );
       return;
     }
     if (!email.trim().includes('@')) {

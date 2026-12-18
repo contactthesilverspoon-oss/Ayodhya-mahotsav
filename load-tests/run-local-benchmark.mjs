@@ -302,6 +302,65 @@ async function main() {
       });
     }
 
+    // Scenario 3: Concurrent registration code validations + single-IP auth rate-limit verification
+    console.error('[bench] Running concurrent_registration_validation...');
+    const regLatencies = [];
+    const regStatuses = {};
+    const regStart = performance.now();
+    await runPool(100, 25, async (i) => {
+      const fakeIp = `198.18.0.${(i % 25) + 1}`;
+      const r0 = performance.now();
+      try {
+        const csrfRes = await fetch(`${baseUrl}/api/auth/csrf`, {
+          headers: { 'X-Forwarded-For': fakeIp },
+          signal: AbortSignal.timeout(10_000),
+        });
+        const cookie = csrfRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+        const { csrfToken } = await csrfRes.json();
+        const valRes = await fetch(`${baseUrl}/api/creators/validate-code`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: cookie,
+            'X-CSRF-Token': csrfToken,
+            'X-Forwarded-For': fakeIp,
+          },
+          body: JSON.stringify({ accessCode: `BENCH-CODE-${String(i).padStart(4, '0')}` }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        await valRes.arrayBuffer();
+        regStatuses[valRes.status] = (regStatuses[valRes.status] || 0) + 1;
+      } catch {
+        regStatuses.ERR = (regStatuses.ERR || 0) + 1;
+      }
+      regLatencies.push(performance.now() - r0);
+    });
+    const regDuration = performance.now() - regStart;
+
+    const rateLimitIp = '198.18.99.99';
+    const rlCsrfRes = await fetch(`${baseUrl}/api/auth/csrf`, {
+      headers: { 'X-Forwarded-For': rateLimitIp },
+    });
+    const rlCookie = rlCsrfRes.headers.get('set-cookie')?.split(';')[0] ?? '';
+    const { csrfToken: rlCsrfToken } = await rlCsrfRes.json();
+    let rateLimitedAtAttempt = null;
+    for (let attempt = 1; attempt <= 22; attempt += 1) {
+      const resp = await fetch(`${baseUrl}/api/creators/validate-code`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: rlCookie,
+          'X-CSRF-Token': rlCsrfToken,
+          'X-Forwarded-For': rateLimitIp,
+        },
+        body: JSON.stringify({ accessCode: `RL-CHECK-${attempt}` }),
+      });
+      await resp.arrayBuffer();
+      if (resp.status === 429 && rateLimitedAtAttempt === null) {
+        rateLimitedAtAttempt = attempt;
+      }
+    }
+
     console.error('[bench] Collecting DB stats...');
     const [totalVotes, totalIdentities, updatedCreator, serverStatus] = await Promise.all([
       Vote.countDocuments({}),
@@ -321,6 +380,11 @@ async function main() {
           },
           readScenarios: readResults,
           votePipelineScenarios: voteResults,
+          registrationValidationScenario: {
+            concurrency: 25,
+            ...summarizeLatencies(regLatencies, regDuration, regStatuses),
+            singleIpRateLimitedAtAttempt: rateLimitedAtAttempt,
+          },
           integrityCheck: {
             expectedUniqueVotes: globalVoterOffset,
             actualVotesInDb: totalVotes,

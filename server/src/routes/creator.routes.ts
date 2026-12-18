@@ -44,7 +44,7 @@ const registerCreatorSchema = z.object({
 
 export function createCreatorRouter(env: AppEnv): Router {
   const router = Router();
-  const codeLimiter = createAuthRateLimiter();
+  const codeLimiter = createAuthRateLimiter(env);
 
   router.post('/validate-code', codeLimiter, async (req, res, next) => {
     try {

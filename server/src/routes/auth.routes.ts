@@ -39,7 +39,7 @@ export function createAuthRouter(
   googleVerifier: GoogleTokenVerifier
 ): Router {
   const router = Router();
-  const authLimiter = createAuthRateLimiter();
+  const authLimiter = createAuthRateLimiter(env);
 
   router.get('/csrf', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');

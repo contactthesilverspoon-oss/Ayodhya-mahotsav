@@ -41,7 +41,7 @@ export function createApp(env: AppEnv, deps: AppDependencies = {}): Express {
   app.use(express.urlencoded({ extended: false, limit: '100kb' }));
   app.use(noSqlSanitizeMiddleware);
   app.use(createIpHashMiddleware(env));
-  app.use('/api', createBaseApiLimiter());
+  app.use('/api', createBaseApiLimiter(env));
   app.use('/api', createCsrfMiddleware(env));
 
   const googleTokenVerifier =

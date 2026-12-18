@@ -64,17 +64,29 @@ interface VoterSession {
   votedAt: string | null;
 }
 
+const scriptPromiseCache = new Map<string, Promise<void>>();
+
 function loadExternalScript(src: string, id: string): Promise<void> {
-  return new Promise((resolve, reject) => {
+  const cached = scriptPromiseCache.get(id);
+  if (cached) {
+    return cached;
+  }
+
+  const promise = new Promise<void>((resolve, reject) => {
     const existing = document.getElementById(id) as HTMLScriptElement | null;
     if (existing) {
       if (existing.dataset.loaded === 'true') {
         resolve();
       } else {
         existing.addEventListener('load', () => resolve(), { once: true });
-        existing.addEventListener('error', () => reject(new Error(`Failed to load ${src}`)), {
-          once: true,
-        });
+        existing.addEventListener(
+          'error',
+          () => {
+            scriptPromiseCache.delete(id);
+            reject(new Error(`Failed to load ${src}`));
+          },
+          { once: true }
+        );
       }
       return;
     }
@@ -88,11 +100,15 @@ function loadExternalScript(src: string, id: string): Promise<void> {
       script.dataset.loaded = 'true';
       resolve();
     });
-    script.addEventListener('error', () =>
-      reject(new Error(`Failed to load ${src}`))
-    );
+    script.addEventListener('error', () => {
+      scriptPromiseCache.delete(id);
+      reject(new Error(`Failed to load ${src}`));
+    });
     document.head.appendChild(script);
   });
+
+  scriptPromiseCache.set(id, promise);
+  return promise;
 }
 
 function collectCoarseClientSignals() {
@@ -313,6 +329,14 @@ export function VotePage() {
       const code = getApiErrorCode(err);
       if (code === 'ALREADY_VOTED') {
         setVoter((prev) => (prev ? { ...prev, hasVoted: true } : prev));
+      } else if (
+        code === 'EVENT_PAUSED' ||
+        code === 'EVENT_CLOSED' ||
+        code === 'EVENT_NOT_STARTED' ||
+        code === 'INFLUENCER_NOT_APPROVED'
+      ) {
+        setVoteError(getApiErrorMessage(err, 'Voting is currently unavailable.'));
+        void loadInitialData();
       } else {
         setVoteError(getApiErrorMessage(err, 'Could not submit your vote.'));
       }

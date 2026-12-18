@@ -139,6 +139,18 @@ export function formatIstDateTime(isoString: string | null | undefined): string 
   }).format(date);
 }
 
+export function istDateStartIso(dateStr: string): string | undefined {
+  const trimmed = dateStr.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return undefined;
+  return new Date(`${trimmed}T00:00:00.000+05:30`).toISOString();
+}
+
+export function istDateEndIso(dateStr: string): string | undefined {
+  const trimmed = dateStr.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return undefined;
+  return new Date(`${trimmed}T23:59:59.999+05:30`).toISOString();
+}
+
 export interface ApiHealthPayload {
   ok: boolean;
   status: 'ok' | 'degraded';

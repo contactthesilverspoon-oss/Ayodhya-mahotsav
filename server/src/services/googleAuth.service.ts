@@ -39,12 +39,24 @@ export class LiveGoogleTokenVerifier implements GoogleTokenVerifier {
       );
     }
 
-    const ticket = await this.client.verifyIdToken({
-      idToken,
-      audience: this.env.googleClientId,
-    });
+    let payload;
+    try {
+      const ticket = await this.client.verifyIdToken({
+        idToken,
+        audience: this.env.googleClientId,
+      });
+      payload = ticket.getPayload();
+    } catch (err) {
+      if (err instanceof AppError) {
+        throw err;
+      }
+      throw new AppError(
+        'Invalid or expired Google sign-in token. Please sign in again.',
+        401,
+        'INVALID_GOOGLE_TOKEN'
+      );
+    }
 
-    const payload = ticket.getPayload();
     if (!payload || !payload.sub || !payload.email) {
       throw new AppError('Invalid Google identity token payload.', 401, 'INVALID_GOOGLE_TOKEN');
     }
@@ -91,7 +103,20 @@ export class LiveGoogleTokenVerifier implements GoogleTokenVerifier {
       );
     }
 
-    const { tokens } = await this.client.getToken(code);
+    let tokens;
+    try {
+      ({ tokens } = await this.client.getToken(code));
+    } catch (err) {
+      if (err instanceof AppError) {
+        throw err;
+      }
+      throw new AppError(
+        'Google OAuth code exchange failed. Please sign in again.',
+        401,
+        'INVALID_GOOGLE_TOKEN'
+      );
+    }
+
     if (!tokens.id_token) {
       throw new AppError('Google OAuth did not return an ID token.', 401, 'INVALID_GOOGLE_TOKEN');
     }

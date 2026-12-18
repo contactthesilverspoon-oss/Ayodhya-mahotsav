@@ -56,7 +56,7 @@ export function createPublicAndVotingRouter(
   turnstileVerifier: TurnstileVerifier
 ): Router {
   const router = Router();
-  const voteLimiter = createVoteRateLimiter();
+  const voteLimiter = createVoteRateLimiter(env);
 
   // Single approved influencer lookup only (NO public influencer directory).
   router.get('/public/influencers/:slug', async (req, res, next) => {
@@ -113,7 +113,7 @@ export function createPublicAndVotingRouter(
 
       const event = await getEventStatusSnapshot(env);
 
-      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+      res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=15');
       res.json({
         ok: true,
         influencer: cachedProfile,
@@ -169,7 +169,7 @@ export function createPublicAndVotingRouter(
           voter: req.voter!,
           influencerSlug: parsed.influencerSlug,
           turnstileToken: parsed.turnstileToken,
-          remoteIp: req.ip || 'unknown',
+          remoteIp: req.trustedClientIp || req.ip || 'unknown',
           installContext,
           ...(clientSignals ? { clientSignals } : {}),
           turnstileVerifier,

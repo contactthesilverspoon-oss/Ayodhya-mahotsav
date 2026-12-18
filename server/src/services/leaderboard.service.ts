@@ -165,13 +165,14 @@ export async function getAuthoritativeAwardLeaderboard(
     });
 
     const isAwardCategory = (AWARD_CATEGORIES as readonly string[]).includes(category);
-    const leaderItem =
-      isAwardCategory &&
-      rawItems[0] &&
-      rawItems[0].entry.approvalStatus === 'approved' &&
-      rawItems[0].entry.voteCount > 0
-        ? rawItems[0].entry
-        : null;
+    const leaderItem = isAwardCategory
+      ? (rawItems.find(
+          (item) =>
+            item.entry.approvalStatus === 'approved' &&
+            item.entry.isActive &&
+            item.entry.voteCount > 0
+        )?.entry ?? null)
+      : null;
 
     const entries: LeaderboardEntry[] = rawItems.map((item, idx) => ({
       ...item.entry,

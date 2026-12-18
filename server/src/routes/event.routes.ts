@@ -7,6 +7,7 @@ export function createEventRouter(env: AppEnv): Router {
 
   router.get('/status', async (_req, res, next) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       const snapshot = await getEventStatusSnapshot(env);
       res.json({
         ok: true,
