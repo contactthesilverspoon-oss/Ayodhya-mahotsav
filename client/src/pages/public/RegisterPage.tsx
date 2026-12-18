@@ -8,6 +8,7 @@ interface CloudinaryUploadParams {
   apiKey: string;
   timestamp: number;
   folder: string;
+  allowedFormats: string;
   signature: string;
 }
 
@@ -107,13 +108,17 @@ export function RegisterPage() {
         upload: CloudinaryUploadParams;
       }>('/creators/upload-signature', { accessCode: accessCode.trim() });
 
-      const { cloudName, apiKey, timestamp, folder, signature } = sigRes.data.upload;
+      const { cloudName, apiKey, timestamp, folder, allowedFormats, signature } =
+        sigRes.data.upload;
 
       const formData = new FormData();
       formData.append('file', file);
       formData.append('api_key', apiKey);
       formData.append('timestamp', String(timestamp));
       formData.append('folder', folder);
+      if (allowedFormats) {
+        formData.append('allowed_formats', allowedFormats);
+      }
       formData.append('signature', signature);
 
       const uploadRes = await axios.post<{

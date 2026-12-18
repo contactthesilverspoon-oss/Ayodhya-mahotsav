@@ -64,7 +64,8 @@ export async function connectDatabase(
   const connectOptions: ConnectOptions = {
     dbName,
     serverSelectionTimeoutMS: 5000,
-    maxPoolSize: 10,
+    maxPoolSize: 50,
+    minPoolSize: 5,
   };
 
   try {

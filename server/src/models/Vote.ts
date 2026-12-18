@@ -100,5 +100,8 @@ voteSchema.index({ influencerId: 1, votedAt: -1 });
 voteSchema.index({ exportBatchId: 1, _id: 1 });
 voteSchema.index({ votedAt: -1 });
 voteSchema.index({ deletedAt: 1 });
+voteSchema.index({ deletedAt: 1, votedAt: -1 });
+voteSchema.index({ deletedAt: 1, exportBatchId: 1, _id: 1 });
+voteSchema.index({ deletedAt: 1, influencerId: 1, votedAt: -1 });
 
 export const Vote = mongoose.model<IVote>('Vote', voteSchema);

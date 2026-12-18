@@ -64,6 +64,10 @@ export function AdminExportsPage() {
   const [batches, setBatches] = useState<ExportBatchItem[]>([]);
   const [unexportedVotes, setUnexportedVotes] = useState(0);
   const [exportedVotes, setExportedVotes] = useState(0);
+  const [archiveStorageConfigured, setArchiveStorageConfigured] = useState(false);
+  const [archiveStorageMode, setArchiveStorageMode] = useState<'r2-s3' | 'local-ephemeral'>(
+    'local-ephemeral'
+  );
   const [batchesLoading, setBatchesLoading] = useState(true);
   const [batchesError, setBatchesError] = useState<string | null>(null);
   const [batchPage, setBatchPage] = useState(1);
@@ -93,7 +97,12 @@ export function AdminExportsPage() {
     try {
       const res = await apiClient.get<{
         ok: boolean;
-        summary: { unexportedVotes: number; exportedVotes: number };
+        summary: {
+          unexportedVotes: number;
+          exportedVotes: number;
+          archiveStorageConfigured?: boolean;
+          archiveStorageMode?: 'r2-s3' | 'local-ephemeral';
+        };
         items: ExportBatchItem[];
         pagination: { page: number; totalPages: number; total: number };
       }>('/admin/exports/batches', {
@@ -102,6 +111,10 @@ export function AdminExportsPage() {
       setBatches(res.data.items);
       setUnexportedVotes(res.data.summary.unexportedVotes);
       setExportedVotes(res.data.summary.exportedVotes);
+      setArchiveStorageConfigured(Boolean(res.data.summary.archiveStorageConfigured));
+      setArchiveStorageMode(
+        res.data.summary.archiveStorageMode ?? 'local-ephemeral'
+      );
       setBatchTotalPages(res.data.pagination.totalPages);
       setBatchTotal(res.data.pagination.total);
     } catch (err) {
@@ -298,6 +311,18 @@ export function AdminExportsPage() {
 
       {/* Section B: Batch Archive Center */}
       <section className="space-y-4">
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs ${
+            archiveStorageConfigured
+              ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+              : 'border-amber-300 bg-amber-50 text-amber-950'
+          }`}
+        >
+          <strong>Archive Storage Mode:</strong>{' '}
+          {archiveStorageConfigured
+            ? `Durable Object Storage (${archiveStorageMode})`
+            : 'Local Ephemeral Fallback (Render restarts clear local files; configure ARCHIVE_STORAGE_* variables on Render for durable Cloudflare R2 / Amazon S3 backups).'}
+        </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="rounded-xl border border-[#E5D8C0] bg-white p-5">
             <p className="text-xs uppercase tracking-wider text-[#75685D]">

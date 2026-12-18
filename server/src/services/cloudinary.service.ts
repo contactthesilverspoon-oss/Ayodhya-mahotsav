@@ -7,8 +7,11 @@ export interface CloudinaryUploadSignature {
   apiKey: string;
   timestamp: number;
   folder: string;
+  allowedFormats: string;
   signature: string;
 }
+
+const ALLOWED_IMAGE_FORMATS = 'jpg,jpeg,png,webp';
 
 export function createCloudinaryUploadSignature(
   env: AppEnv
@@ -30,7 +33,7 @@ export function createCloudinaryUploadSignature(
   const folder = 'ayodhya-mahotsav/participants';
 
   // Cloudinary Upload API signature uses alphabetical parameter query + API secret.
-  const stringToSign = `folder=${folder}&timestamp=${timestamp}${env.cloudinaryApiSecret}`;
+  const stringToSign = `allowed_formats=${ALLOWED_IMAGE_FORMATS}&folder=${folder}&timestamp=${timestamp}${env.cloudinaryApiSecret}`;
   const signature = crypto.createHash('sha1').update(stringToSign).digest('hex');
 
   return {
@@ -38,14 +41,16 @@ export function createCloudinaryUploadSignature(
     apiKey: env.cloudinaryApiKey,
     timestamp,
     folder,
+    allowedFormats: ALLOWED_IMAGE_FORMATS,
     signature,
   };
 }
 
 export function assertValidProfilePhotoUrl(url: string, env: AppEnv): void {
+  const trimmed = url.trim();
   let parsed: URL;
   try {
-    parsed = new URL(url.trim());
+    parsed = new URL(trimmed);
   } catch {
     throw new AppError('Invalid profile photograph URL.', 400, 'INVALID_PHOTO_URL');
   }
@@ -58,9 +63,21 @@ export function assertValidProfilePhotoUrl(url: string, env: AppEnv): void {
     );
   }
 
+  const lowerPath = parsed.pathname.toLowerCase();
+  if (
+    lowerPath.includes('..') ||
+    /\.(svg|svgz|html|htm|js|mjs|pdf|php)(\?|$)/i.test(lowerPath)
+  ) {
+    throw new AppError(
+      'Unsupported profile photograph file type or path.',
+      400,
+      'INVALID_PHOTO_URL'
+    );
+  }
+
   if (env.cloudinaryConfigured && env.cloudinaryCloudName) {
-    const expectedPrefix = `https://res.cloudinary.com/${env.cloudinaryCloudName}/`;
-    if (!url.trim().startsWith(expectedPrefix)) {
+    const expectedPrefix = `https://res.cloudinary.com/${env.cloudinaryCloudName}/image/upload/`;
+    if (!trimmed.startsWith(expectedPrefix)) {
       throw new AppError(
         'Profile photograph must be uploaded via the authorized Cloudinary upload endpoint.',
         400,

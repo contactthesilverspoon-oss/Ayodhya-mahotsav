@@ -373,6 +373,10 @@ export function VotePage() {
               <img
                 src={participant.profilePhotoUrl}
                 alt={participant.fullName}
+                width={128}
+                height={128}
+                loading="eager"
+                decoding="async"
                 className="mx-auto h-32 w-32 rounded-full border-2 border-[#C58B2A]/60 object-cover shadow-xs"
               />
               <h1 className="mt-4 font-display text-3xl font-bold text-[#1F1A17] sm:text-4xl">

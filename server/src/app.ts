@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import type { Express } from 'express';
 import type { AppEnv } from './config/env.js';
+import type { ArchiveStorageDriver } from './services/archiveStorage.service.js';
 import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import {
   createBaseApiLimiter,
@@ -24,6 +25,7 @@ import {
 export interface AppDependencies {
   googleTokenVerifier?: GoogleTokenVerifier;
   turnstileVerifier?: TurnstileVerifier;
+  archiveStorageDriver?: ArchiveStorageDriver;
 }
 
 export function createApp(env: AppEnv, deps: AppDependencies = {}): Express {
@@ -52,6 +54,7 @@ export function createApp(env: AppEnv, deps: AppDependencies = {}): Express {
     createApiRouter(env, {
       googleTokenVerifier,
       turnstileVerifier,
+      archiveStorageDriver: deps.archiveStorageDriver,
     })
   );
 

@@ -5,9 +5,6 @@ export const apiClient = axios.create({
   baseURL: clientEnv.apiBaseUrl,
   withCredentials: true,
   timeout: 10000,
-  headers: {
-    'Content-Type': 'application/json',
-  },
 });
 
 let cachedCsrfToken: string | null = null;

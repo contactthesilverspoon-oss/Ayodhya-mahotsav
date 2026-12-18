@@ -15,7 +15,8 @@ import { normalizeEmail } from '../utils/sanitize.js';
 import { recordAuditLog } from './audit.service.js';
 import type { VoterTokenPayload } from './auth.service.js';
 import {
-  evaluateAndRecordDeviceRisk,
+  computeDeviceRisk,
+  recordDeviceRiskFlagAudit,
   type ClientRiskSignals,
   type InstallCookieContext,
 } from './deviceRisk.service.js';
@@ -138,8 +139,8 @@ export async function submitVote(params: SubmitVoteParams) {
     );
   }
 
-  // 6. Evaluate device risk signals (logged for monitoring; never blocks solely on similarity).
-  const deviceRisk = await evaluateAndRecordDeviceRisk({
+  // 6. Compute device risk signals (persisted inside transaction so failed/duplicate votes leave no orphans).
+  const deviceRisk = await computeDeviceRisk({
     env,
     installContext,
     ...(clientSignals ? { clientSignals } : {}),
@@ -147,13 +148,31 @@ export async function submitVote(params: SubmitVoteParams) {
     influencerId: influencer._id,
   });
 
-  // 7. Persist permanent voter identity ledger + vote + atomic counter inside transaction.
+  // 7. Persist permanent voter identity ledger + vote + device risk atomically inside transaction.
+  // Keeping Influencer.voteCount update immediately post-commit avoids single-doc WriteConflict
+  // lock contention when thousands of distinct voters vote for the same participant simultaneously.
   const voterIdentityId = new mongoose.Types.ObjectId();
   const voteId = new mongoose.Types.ObjectId();
   const votedAt = new Date();
 
   try {
     const persistedVote = await runInTransaction(async (session) => {
+      const stillOpen = await Influencer.exists({
+        _id: influencer._id,
+        approvalStatus: 'approved',
+        isActive: true,
+        publicLinkActive: true,
+        deletedAt: null,
+      }).session(session);
+
+      if (!stillOpen) {
+        throw new AppError(
+          'This creator profile is no longer open for voting.',
+          403,
+          'INFLUENCER_NOT_APPROVED'
+        );
+      }
+
       await VoterIdentity.create(
         [
           {
@@ -187,34 +206,26 @@ export async function submitVote(params: SubmitVoteParams) {
         { session }
       );
 
-      const updatedInfluencer = await Influencer.findOneAndUpdate(
-        {
-          _id: influencer._id,
-          approvalStatus: 'approved',
-          isActive: true,
-          publicLinkActive: true,
-          deletedAt: null,
-        },
-        { $inc: { voteCount: 1 } },
-        { returnDocument: 'after', session }
-      );
-
-      if (!updatedInfluencer) {
-        throw new AppError(
-          'This creator profile is no longer open for voting.',
-          403,
-          'INFLUENCER_NOT_APPROVED'
-        );
-      }
-
-      await DeviceRiskRecord.updateOne(
-        { _id: deviceRisk.recordId },
-        { $set: { voterIdentityId } },
+      await DeviceRiskRecord.create(
+        [
+          {
+            ...deviceRisk.documentPayload,
+            voterIdentityId,
+          },
+        ],
         { session }
       );
 
       return voteDoc!;
     });
+
+    await Promise.all([
+      Influencer.updateOne(
+        { _id: influencer._id },
+        { $inc: { voteCount: 1 } }
+      ),
+      recordDeviceRiskFlagAudit(deviceRisk),
+    ]);
 
     return {
       voteId: persistedVote._id.toString(),
@@ -223,20 +234,39 @@ export async function submitVote(params: SubmitVoteParams) {
       votedAt: persistedVote.votedAt.toISOString(),
     };
   } catch (err) {
-    if (isDuplicateKeyError(err) || isWriteConflictError(err)) {
-      await recordAuditLog({
-        actorRole: 'voter',
-        action: 'VOTE_REJECTED_CONCURRENT_DUPLICATE',
-        targetType: 'Influencer',
-        targetId: influencer._id.toString(),
-        outcome: 'blocked',
-        metadata: { reason: 'CONCURRENT_OR_DUPLICATE_IDENTITY' },
-        ipHash,
-      });
+    if (err instanceof AppError) {
+      throw err;
+    }
+
+    const isDup = isDuplicateKeyError(err);
+    const isConflict = isWriteConflictError(err);
+
+    if (isDup || isConflict) {
+      const voterAlreadyPersisted = isDup
+        ? true
+        : Boolean(await VoterIdentity.exists({ googleSubHash }));
+
+      if (voterAlreadyPersisted) {
+        await recordAuditLog({
+          actorRole: 'voter',
+          action: 'VOTE_REJECTED_CONCURRENT_DUPLICATE',
+          targetType: 'Influencer',
+          targetId: influencer._id.toString(),
+          outcome: 'blocked',
+          metadata: { reason: 'CONCURRENT_OR_DUPLICATE_IDENTITY' },
+          ipHash,
+        });
+        throw new AppError(
+          'One vote per voter is allowed across the entire event.',
+          409,
+          'ALREADY_VOTED'
+        );
+      }
+
       throw new AppError(
-        'One vote per voter is allowed across the entire event.',
-        409,
-        'ALREADY_VOTED'
+        'High voting concurrency prevented recording your vote. Please retry immediately.',
+        503,
+        'VOTE_CONFLICT_RETRY'
       );
     }
 

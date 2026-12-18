@@ -7,6 +7,7 @@ import { Mediator } from '../models/Mediator.js';
 import { RegistrationAccessCode } from '../models/RegistrationAccessCode.js';
 import { Vote } from '../models/Vote.js';
 import { recordAuditLog } from './audit.service.js';
+import { invalidatePublicInfluencerCache } from '../routes/public.routes.js';
 
 export type DeletableResource =
   | 'influencers'
@@ -231,6 +232,7 @@ export async function executeDeletion(params: {
           $set: { ...softPatch, isActive: false, publicLinkActive: false },
         });
         executedCount = res.modifiedCount;
+        invalidatePublicInfluencerCache();
         break;
       }
       case 'mediators': {

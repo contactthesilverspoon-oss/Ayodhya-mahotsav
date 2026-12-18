@@ -24,24 +24,64 @@ export function resolveEventVotingStatus(
   return 'active';
 }
 
-export async function getOrCreateEventConfig(env: AppEnv): Promise<IEventConfiguration> {
-  const doc = await EventConfiguration.findOneAndUpdate(
-    { key: 'primary' },
-    {
-      $setOnInsert: {
-        key: 'primary',
-        eventName: env.eventDefaults.eventName,
-        startAt: env.eventDefaults.startAt,
-        endAt: env.eventDefaults.endAt,
-        timezone: env.eventDefaults.timezone,
-        isPaused: false,
+const EVENT_CACHE_TTL_MS = 5000;
+let cachedEventConfig: {
+  doc: {
+    _id: unknown;
+    eventName: string;
+    startAt: Date;
+    endAt: Date;
+    timezone: string;
+    isPaused: boolean;
+    pauseReason: string | null;
+  };
+  expiresAtMs: number;
+} | null = null;
+
+export function clearEventConfigCache(): void {
+  cachedEventConfig = null;
+}
+
+export async function getOrCreateEventConfig(
+  env: AppEnv
+): Promise<Pick<IEventConfiguration, 'eventName' | 'startAt' | 'endAt' | 'timezone' | 'isPaused' | 'pauseReason'>> {
+  const nowMs = Date.now();
+  if (env.nodeEnv !== 'test' && cachedEventConfig && cachedEventConfig.expiresAtMs > nowMs) {
+    return cachedEventConfig.doc;
+  }
+
+  let doc = await EventConfiguration.findOne({ key: 'primary' })
+    .select('eventName startAt endAt timezone isPaused pauseReason')
+    .lean();
+
+  if (!doc) {
+    doc = await EventConfiguration.findOneAndUpdate(
+      { key: 'primary' },
+      {
+        $setOnInsert: {
+          key: 'primary',
+          eventName: env.eventDefaults.eventName,
+          startAt: env.eventDefaults.startAt,
+          endAt: env.eventDefaults.endAt,
+          timezone: env.eventDefaults.timezone,
+          isPaused: false,
+        },
       },
-    },
-    { upsert: true, returnDocument: 'after' }
-  );
+      { upsert: true, returnDocument: 'after' }
+    )
+      .select('eventName startAt endAt timezone isPaused pauseReason')
+      .lean();
+  }
 
   if (!doc) {
     throw new AppError('Failed to initialize event configuration.', 500, 'EVENT_CONFIG_ERROR');
+  }
+
+  if (env.nodeEnv !== 'test') {
+    cachedEventConfig = {
+      doc,
+      expiresAtMs: nowMs + EVENT_CACHE_TTL_MS,
+    };
   }
   return doc;
 }
@@ -65,7 +105,12 @@ export async function getEventStatusSnapshot(env: AppEnv, now: Date = new Date()
 export async function assertVotingOpen(
   env: AppEnv,
   now: Date = new Date()
-): Promise<IEventConfiguration> {
+): Promise<
+  Pick<
+    IEventConfiguration,
+    'eventName' | 'startAt' | 'endAt' | 'timezone' | 'isPaused' | 'pauseReason'
+  >
+> {
   const config = await getOrCreateEventConfig(env);
   const status = resolveEventVotingStatus(config, now);
 
@@ -118,6 +163,8 @@ export async function pauseVoting(
     throw new AppError('Event configuration not found.', 404, 'EVENT_CONFIG_NOT_FOUND');
   }
 
+  clearEventConfigCache();
+
   await recordAuditLog({
     actorId: adminId,
     actorRole: 'admin',
@@ -153,6 +200,8 @@ export async function resumeVoting(
   if (!updated) {
     throw new AppError('Event configuration not found.', 404, 'EVENT_CONFIG_NOT_FOUND');
   }
+
+  clearEventConfigCache();
 
   await recordAuditLog({
     actorId: adminId,

@@ -23,6 +23,29 @@ const submitVoteSchema = z.object({
     .optional(),
 });
 
+export interface PublicInfluencerDto {
+  slug: string;
+  fullName: string;
+  profilePhotoUrl: string;
+  instagramUrl: string;
+  bio: string | null;
+}
+
+const PUBLIC_PROFILE_CACHE_TTL_MS = 15_000;
+const PUBLIC_PROFILE_CACHE_MAX_ITEMS = 2000;
+const publicProfileCache = new Map<
+  string,
+  { data: PublicInfluencerDto; expiresAtMs: number }
+>();
+
+export function invalidatePublicInfluencerCache(slug?: string): void {
+  if (slug) {
+    publicProfileCache.delete(slug.trim().toLowerCase());
+  } else {
+    publicProfileCache.clear();
+  }
+}
+
 export function createPublicAndVotingRouter(
   env: AppEnv,
   turnstileVerifier: TurnstileVerifier
@@ -34,22 +57,52 @@ export function createPublicAndVotingRouter(
   router.get('/public/influencers/:slug', async (req, res, next) => {
     try {
       const slug = String(req.params.slug ?? '').trim().toLowerCase();
-      const influencer = await Influencer.findOne({
-        slug,
-        approvalStatus: 'approved',
-        isActive: true,
-        publicLinkActive: true,
-        deletedAt: null,
-      })
-        .select('slug fullName profilePhotoUrl instagramUrl bio')
-        .lean();
+      const nowMs = Date.now();
+      let cachedProfile: PublicInfluencerDto | null = null;
 
-      if (!influencer) {
-        throw new AppError(
-          'Influencer profile not found or not currently open for voting.',
-          404,
-          'INFLUENCER_NOT_FOUND'
-        );
+      if (env.nodeEnv !== 'test') {
+        const hit = publicProfileCache.get(slug);
+        if (hit && hit.expiresAtMs > nowMs) {
+          cachedProfile = hit.data;
+        }
+      }
+
+      if (!cachedProfile) {
+        const influencer = await Influencer.findOne({
+          slug,
+          approvalStatus: 'approved',
+          isActive: true,
+          publicLinkActive: true,
+          deletedAt: null,
+        })
+          .select('slug fullName profilePhotoUrl instagramUrl bio')
+          .lean();
+
+        if (!influencer) {
+          throw new AppError(
+            'Influencer profile not found or not currently open for voting.',
+            404,
+            'INFLUENCER_NOT_FOUND'
+          );
+        }
+
+        cachedProfile = {
+          slug: influencer.slug,
+          fullName: influencer.fullName,
+          profilePhotoUrl: influencer.profilePhotoUrl,
+          instagramUrl: influencer.instagramUrl,
+          bio: influencer.bio,
+        };
+
+        if (env.nodeEnv !== 'test') {
+          if (publicProfileCache.size >= PUBLIC_PROFILE_CACHE_MAX_ITEMS) {
+            publicProfileCache.clear();
+          }
+          publicProfileCache.set(slug, {
+            data: cachedProfile,
+            expiresAtMs: nowMs + PUBLIC_PROFILE_CACHE_TTL_MS,
+          });
+        }
       }
 
       const event = await getEventStatusSnapshot(env);
@@ -57,13 +110,7 @@ export function createPublicAndVotingRouter(
       res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
       res.json({
         ok: true,
-        influencer: {
-          slug: influencer.slug,
-          fullName: influencer.fullName,
-          profilePhotoUrl: influencer.profilePhotoUrl,
-          instagramUrl: influencer.instagramUrl,
-          bio: influencer.bio,
-        },
+        influencer: cachedProfile,
         event: {
           eventName: event.eventName,
           votingStatus: event.votingStatus,

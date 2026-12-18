@@ -69,6 +69,7 @@ const deviceRiskRecordSchema = new Schema<IDeviceRiskRecord>(
 deviceRiskRecordSchema.index({ installIdHash: 1, createdAt: -1 });
 deviceRiskRecordSchema.index({ signalHash: 1, createdAt: -1 });
 deviceRiskRecordSchema.index({ ipHash: 1, createdAt: -1 });
+deviceRiskRecordSchema.index({ action: 1, createdAt: -1 });
 deviceRiskRecordSchema.index({ riskScore: -1, createdAt: -1 });
 deviceRiskRecordSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 

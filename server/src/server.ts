@@ -1,4 +1,4 @@
-import type { Server } from 'node:http';
+import http, { type Server } from 'node:http';
 import { setTimeout } from 'node:timers';
 import { createApp } from './app.js';
 import {
@@ -20,7 +20,10 @@ async function bootstrap(): Promise<void> {
     await getOrCreateEventConfig(env);
   }
 
-  const server: Server = app.listen(env.port, () => {
+  const server: Server = http.createServer(app);
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.listen({ port: env.port, backlog: 2048 }, () => {
     logEvent('info', 'SERVER_LISTENING', {
       port: env.port,
       nodeEnv: env.nodeEnv,

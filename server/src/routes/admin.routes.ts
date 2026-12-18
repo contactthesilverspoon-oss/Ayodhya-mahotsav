@@ -24,11 +24,13 @@ import {
 } from '../services/event.service.js';
 import {
   createVoteArchiveBatch,
-  resolveArchiveFileForDownload,
+  streamArchiveBatchDownload,
   streamDirectDatasetExport,
   verifyArchiveBatchFile,
 } from '../services/export.service.js';
+import type { ArchiveStorageDriver } from '../services/archiveStorage.service.js';
 import { resolveStaffActorsByIds } from '../services/staffLookup.service.js';
+import { invalidatePublicInfluencerCache } from './public.routes.js';
 import { hashPassword } from '../utils/crypto.js';
 import {
   escapeRegExp,
@@ -118,7 +120,10 @@ function getKolkataDayStartUtc(now = new Date()): Date {
   return new Date(utcMidnight - istOffsetMs);
 }
 
-export function createAdminRouter(env: AppEnv): Router {
+export function createAdminRouter(
+  env: AppEnv,
+  archiveStorageDriver?: ArchiveStorageDriver
+): Router {
   const router = Router();
 
   router.use(requireStaffAuth(env, ['admin']));
@@ -589,6 +594,8 @@ export function createAdminRouter(env: AppEnv): Router {
         throw new AppError('Influencer not found.', 404, 'INFLUENCER_NOT_FOUND');
       }
 
+      invalidatePublicInfluencerCache(updated.slug);
+
       await recordAuditLog({
         actorId: req.staffUser!.id,
         actorRole: 'admin',
@@ -640,6 +647,8 @@ export function createAdminRouter(env: AppEnv): Router {
       if (!updated) {
         throw new AppError('Influencer not found.', 404, 'INFLUENCER_NOT_FOUND');
       }
+
+      invalidatePublicInfluencerCache(updated.slug);
 
       await recordAuditLog({
         actorId: req.staffUser!.id,
@@ -727,6 +736,7 @@ export function createAdminRouter(env: AppEnv): Router {
       }
 
       await existing.save();
+      invalidatePublicInfluencerCache(existing.slug);
 
       await recordAuditLog({
         actorId: req.staffUser!.id,
@@ -1114,6 +1124,11 @@ export function createAdminRouter(env: AppEnv): Router {
         summary: {
           unexportedVotes,
           exportedVotes,
+          archiveStorageConfigured:
+            Boolean(archiveStorageDriver?.isDurable) || env.archiveStorageConfigured,
+          archiveStorageMode:
+            archiveStorageDriver?.mode ??
+            (env.archiveStorageConfigured ? 'r2-s3' : 'local-ephemeral'),
         },
         items: items.map((b) => ({
           id: b._id.toString(),
@@ -1125,6 +1140,7 @@ export function createAdminRouter(env: AppEnv): Router {
           status: b.status,
           verificationStatus: b.verificationStatus,
           archiveStatus: b.archiveStatus,
+          archiveLocation: b.archiveLocation,
           fileChecksumSha256: b.fileChecksumSha256,
           startVotedAt: b.startVotedAt ? b.startVotedAt.toISOString() : null,
           endVotedAt: b.endVotedAt ? b.endVotedAt.toISOString() : null,
@@ -1146,10 +1162,12 @@ export function createAdminRouter(env: AppEnv): Router {
     try {
       const parsed = createBatchSchema.parse(req.body ?? {});
       const batch = await createVoteArchiveBatch({
+        env,
         adminId: req.staffUser!.id,
         format: parsed.format,
         batchSizeLimit: parsed.batchSizeLimit,
         ipHash: req.ipHash ?? null,
+        ...(archiveStorageDriver ? { storageDriver: archiveStorageDriver } : {}),
       });
 
       res.status(201).json({
@@ -1162,6 +1180,7 @@ export function createAdminRouter(env: AppEnv): Router {
           status: batch.status,
           verificationStatus: batch.verificationStatus,
           archiveStatus: batch.archiveStatus,
+          archiveLocation: batch.archiveLocation,
           fileChecksumSha256: batch.fileChecksumSha256,
           createdAt: batch.createdAt.toISOString(),
         },
@@ -1174,15 +1193,7 @@ export function createAdminRouter(env: AppEnv): Router {
   router.get('/exports/batches/:id/download', async (req, res, next) => {
     try {
       const id = String(req.params.id ?? '');
-      if (!mongoose.isValidObjectId(id)) {
-        throw new AppError('Invalid batch ID.', 400, 'INVALID_ID');
-      }
-      const batch = await ExportBatch.findById(id).lean();
-      if (!batch || !batch.archiveLocation) {
-        throw new AppError('Export batch not found.', 404, 'BATCH_NOT_FOUND');
-      }
-      const filePath = resolveArchiveFileForDownload(batch.archiveLocation);
-      res.download(filePath, `${batch.batchCode}.${batch.format}`);
+      await streamArchiveBatchDownload(env, id, res, archiveStorageDriver);
     } catch (err) {
       next(err);
     }
@@ -1190,7 +1201,11 @@ export function createAdminRouter(env: AppEnv): Router {
 
   router.patch('/exports/batches/:id/verify', async (req, res, next) => {
     try {
-      const result = await verifyArchiveBatchFile(String(req.params.id ?? ''));
+      const result = await verifyArchiveBatchFile(
+        env,
+        String(req.params.id ?? ''),
+        archiveStorageDriver
+      );
       res.json({ ok: true, batch: result });
     } catch (err) {
       next(err);

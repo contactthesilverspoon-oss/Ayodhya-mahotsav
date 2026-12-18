@@ -24,6 +24,8 @@ export function createHealthRouter(env: AppEnv): Router {
         cloudinaryConfigured: env.cloudinaryConfigured,
         turnstileConfigured: env.turnstileConfigured,
         googleOAuthConfigured: env.googleOAuthConfigured,
+        archiveStorageConfigured: env.archiveStorageConfigured,
+        archiveStorageMode: env.archiveStorageConfigured ? 'r2-s3' : 'local-ephemeral',
         voterVerificationMode: 'google-oauth-sub-turnstile-and-device-risk',
       },
     });

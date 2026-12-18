@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type { AppEnv } from '../config/env.js';
+import type { ArchiveStorageDriver } from '../services/archiveStorage.service.js';
 import type { GoogleTokenVerifier } from '../services/googleAuth.service.js';
 import type { TurnstileVerifier } from '../services/turnstile.service.js';
 import { createAdminRouter } from './admin.routes.js';
@@ -13,6 +14,7 @@ import { createStaffRouter } from './staff.routes.js';
 export interface ApiRouterDeps {
   googleTokenVerifier: GoogleTokenVerifier;
   turnstileVerifier: TurnstileVerifier;
+  archiveStorageDriver?: ArchiveStorageDriver | undefined;
 }
 
 export function createApiRouter(env: AppEnv, deps: ApiRouterDeps): Router {
@@ -22,7 +24,7 @@ export function createApiRouter(env: AppEnv, deps: ApiRouterDeps): Router {
   router.use('/auth', createAuthRouter(env, deps.googleTokenVerifier));
   router.use('/event', createEventRouter(env));
   router.use('/staff', createStaffRouter(env));
-  router.use('/admin', createAdminRouter(env));
+  router.use('/admin', createAdminRouter(env, deps.archiveStorageDriver));
   router.use('/creators', createCreatorRouter(env));
   router.use('/', createPublicAndVotingRouter(env, deps.turnstileVerifier));
 

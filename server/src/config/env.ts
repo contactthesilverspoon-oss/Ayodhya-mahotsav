@@ -60,6 +60,16 @@ const envSchema = z
     CLOUDINARY_API_SECRET: optionalNonEmptyString,
     TURNSTILE_SECRET_KEY: optionalNonEmptyString,
 
+    ARCHIVE_STORAGE_ENDPOINT: optionalNonEmptyString,
+    ARCHIVE_STORAGE_REGION: z.string().trim().min(1).default('auto'),
+    ARCHIVE_STORAGE_BUCKET: optionalNonEmptyString,
+    ARCHIVE_STORAGE_ACCESS_KEY_ID: optionalNonEmptyString,
+    ARCHIVE_STORAGE_SECRET_ACCESS_KEY: optionalNonEmptyString,
+    ARCHIVE_STORAGE_KEY_PREFIX: z
+      .string()
+      .trim()
+      .default('ayodhya-mahotsav/archives'),
+
     EVENT_NAME: z.string().trim().min(1).default('Ayodhya Mahotsav'),
     EVENT_START_ISO: z.string().trim().default('2026-12-18T00:00:00+05:30'),
     EVENT_END_ISO: z.string().trim().default('2027-01-06T23:59:59+05:30'),
@@ -185,6 +195,14 @@ export interface AppEnv {
   turnstileSecretKey: string | undefined;
   turnstileConfigured: boolean;
 
+  archiveStorageEndpoint: string | undefined;
+  archiveStorageRegion: string;
+  archiveStorageBucket: string | undefined;
+  archiveStorageAccessKeyId: string | undefined;
+  archiveStorageSecretAccessKey: string | undefined;
+  archiveStorageKeyPrefix: string;
+  archiveStorageConfigured: boolean;
+
   eventDefaults: {
     eventName: string;
     startAt: Date;
@@ -247,6 +265,19 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
     ),
     turnstileSecretKey: data.TURNSTILE_SECRET_KEY,
     turnstileConfigured: Boolean(data.TURNSTILE_SECRET_KEY),
+
+    archiveStorageEndpoint: data.ARCHIVE_STORAGE_ENDPOINT,
+    archiveStorageRegion: data.ARCHIVE_STORAGE_REGION,
+    archiveStorageBucket: data.ARCHIVE_STORAGE_BUCKET,
+    archiveStorageAccessKeyId: data.ARCHIVE_STORAGE_ACCESS_KEY_ID,
+    archiveStorageSecretAccessKey: data.ARCHIVE_STORAGE_SECRET_ACCESS_KEY,
+    archiveStorageKeyPrefix: data.ARCHIVE_STORAGE_KEY_PREFIX,
+    archiveStorageConfigured: Boolean(
+      data.ARCHIVE_STORAGE_ENDPOINT &&
+        data.ARCHIVE_STORAGE_BUCKET &&
+        data.ARCHIVE_STORAGE_ACCESS_KEY_ID &&
+        data.ARCHIVE_STORAGE_SECRET_ACCESS_KEY
+    ),
 
     eventDefaults: {
       eventName: data.EVENT_NAME,

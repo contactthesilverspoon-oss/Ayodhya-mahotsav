@@ -118,6 +118,17 @@ export interface EvaluatedDeviceRisk {
   riskScore: number;
   riskSignals: string[];
   action: 'allow' | 'flag';
+  documentPayload: {
+    _id: Types.ObjectId;
+    installIdHash: string;
+    signalHash: string | null;
+    ipHash: string;
+    riskScore: number;
+    riskSignals: string[];
+    action: 'allow' | 'flag';
+    influencerId: Types.ObjectId;
+    expiresAt: Date;
+  };
 }
 
 /**
@@ -125,7 +136,7 @@ export interface EvaluatedDeviceRisk {
  * Never claims hardware-level uniqueness across browsers/incognito and never blocks
  * a legitimate voter solely on browser fingerprint similarity.
  */
-export async function evaluateAndRecordDeviceRisk(
+export async function computeDeviceRisk(
   params: EvaluateDeviceRiskParams
 ): Promise<EvaluatedDeviceRisk> {
   const { env, installContext, clientSignals, remoteIp, influencerId } = params;
@@ -191,37 +202,53 @@ export async function evaluateAndRecordDeviceRisk(
     now.getTime() + env.retentionDaysSecurityLogs * 24 * 60 * 60 * 1000
   );
 
-  const record = await DeviceRiskRecord.create({
-    installIdHash,
-    signalHash,
-    ipHash,
-    riskScore,
-    riskSignals,
-    action,
-    influencerId,
-    expiresAt,
-  });
-
-  if (action === 'flag') {
-    await recordAuditLog({
-      actorRole: 'system',
-      action: 'SUSPICIOUS_VOTE_RISK',
-      targetType: 'DeviceRiskRecord',
-      targetId: record._id.toString(),
-      outcome: 'flagged',
-      metadata: {
-        riskScore,
-        riskSignals,
-        influencerId: influencerId.toString(),
-      },
-      ipHash,
-    });
-  }
+  const recordId = new mongoose.Types.ObjectId();
 
   return {
-    recordId: record._id,
+    recordId,
     riskScore,
     riskSignals,
     action,
+    documentPayload: {
+      _id: recordId,
+      installIdHash,
+      signalHash,
+      ipHash,
+      riskScore,
+      riskSignals,
+      action,
+      influencerId,
+      expiresAt,
+    },
   };
+}
+
+export async function recordDeviceRiskFlagAudit(
+  risk: EvaluatedDeviceRisk
+): Promise<void> {
+  if (risk.action !== 'flag') {
+    return;
+  }
+  await recordAuditLog({
+    actorRole: 'system',
+    action: 'SUSPICIOUS_VOTE_RISK',
+    targetType: 'DeviceRiskRecord',
+    targetId: risk.recordId.toString(),
+    outcome: 'flagged',
+    metadata: {
+      riskScore: risk.riskScore,
+      riskSignals: risk.riskSignals,
+      influencerId: risk.documentPayload.influencerId.toString(),
+    },
+    ipHash: risk.documentPayload.ipHash,
+  });
+}
+
+export async function evaluateAndRecordDeviceRisk(
+  params: EvaluateDeviceRiskParams
+): Promise<EvaluatedDeviceRisk> {
+  const evaluated = await computeDeviceRisk(params);
+  await DeviceRiskRecord.create(evaluated.documentPayload);
+  await recordDeviceRiskFlagAudit(evaluated);
+  return evaluated;
 }

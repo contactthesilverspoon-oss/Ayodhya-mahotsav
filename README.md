@@ -67,6 +67,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 - **Cloudflare Turnstile:** `TURNSTILE_SECRET_KEY`
 - **Cloudinary Signed Uploads:** `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`
 - **Event Schedule (`Asia/Kolkata`):** `EVENT_NAME`, `EVENT_START_ISO`, `EVENT_END_ISO`, `EVENT_TIMEZONE=Asia/Kolkata`, `RETENTION_DAYS_SECURITY_LOGS=90`
+- **Optional Durable Archive Storage (Cloudflare R2 / Amazon S3 SigV4):** `ARCHIVE_STORAGE_ENDPOINT`, `ARCHIVE_STORAGE_REGION`, `ARCHIVE_STORAGE_BUCKET`, `ARCHIVE_STORAGE_ACCESS_KEY_ID`, `ARCHIVE_STORAGE_SECRET_ACCESS_KEY`, `ARCHIVE_STORAGE_KEY_PREFIX`
 - **Seed Admin CLI (`npm run seed:admin`):** `INITIAL_ADMIN_EMAIL`, `INITIAL_ADMIN_PASSWORD`, `INITIAL_ADMIN_NAME`
 
 ### Frontend (`client/.env` — Netlify)
@@ -110,6 +111,6 @@ npm run dev            # Development server on http://localhost:5173
 ```
 
 ### Known Platform Constraints & Security Boundaries
-- **Ephemeral Render Disk (`exports_archive/`):** Generated `ExportBatch` files are written to local `server/exports_archive/`. On Render's ephemeral disk, restarts clear local files (`resolveArchiveFileForDownload` reports `404 ARCHIVE_FILE_MISSING`); configure durable external object storage before relying on batch archives across server restarts.
+- **Durable Archive Storage (`ARCHIVE_STORAGE_*`):** [`archiveStorage.service.ts`](server/src/services/archiveStorage.service.ts) streams checksum-verified batch archives to Cloudflare R2 / Amazon S3 via AWS SigV4 when `ARCHIVE_STORAGE_*` variables are configured. Without those credentials, batches fall back to local ephemeral `server/exports_archive/` (which resets on Render instance restarts).
 - **Identity & Device Risk Boundaries:** Google `sub` identifies a Google account (not proof of one physical person), and browser installation cookies + coarse browser signals are probabilistic anti-abuse telemetry rather than physical hardware IDs (for instance, separate browsers or cleared Incognito sessions cannot be deterministically linked as one phone).
-- **Load Capacity:** Expected load capacity under live hosting plans has not yet been benchmarked with k6; run controlled k6 tests against staging before high-concurrency launch events.
+- **Load Capacity:** Staging `k6` scripts and an isolated local benchmark script live in `load-tests/` (`k6-public-reads.js`, `k6-vote-stress.js`, `run-local-benchmark.mjs`). Single-node Render + low-tier Atlas clusters require CDN edge caching (`Cache-Control`) for `100,000` concurrent readers and multi-instance scaling + Redis rate limiting for `10,000` simultaneous voters.

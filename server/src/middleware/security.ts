@@ -24,6 +24,7 @@ export function createHelmetMiddleware(): RequestHandler {
         frameAncestors: ["'none'"],
       },
     },
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
     referrerPolicy: { policy: 'no-referrer' },
   });
 }
@@ -58,6 +59,7 @@ export function createBaseApiLimiter(): RequestHandler {
   return rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 300,
+    skip: (req) => req.path === '/health',
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     message: {

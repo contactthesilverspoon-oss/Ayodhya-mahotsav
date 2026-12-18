@@ -43,3 +43,6 @@ Thumbs.db
 *.tsbuildinfo
 exports_archive/
 server/exports_archive/
+
+# Local Netlify folder
+.netlify

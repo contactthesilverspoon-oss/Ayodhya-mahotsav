@@ -1,11 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import ExcelJS from 'exceljs';
 import type { Response } from 'express';
 import mongoose from 'mongoose';
+import type { AppEnv } from '../config/env.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { DeviceRiskRecord } from '../models/DeviceRiskRecord.js';
@@ -15,6 +17,10 @@ import { Mediator } from '../models/Mediator.js';
 import { RegistrationAccessCode } from '../models/RegistrationAccessCode.js';
 import { Vote } from '../models/Vote.js';
 import { VoterIdentity } from '../models/VoterIdentity.js';
+import {
+  createArchiveStorageDriver,
+  type ArchiveStorageDriver,
+} from './archiveStorage.service.js';
 import { recordAuditLog } from './audit.service.js';
 
 export type ExportDataset =
@@ -30,7 +36,6 @@ export type ExportDataset =
 export type ExportFormat = 'csv' | 'xlsx';
 
 const EXCEL_MAX_ROWS_PER_SHEET = 1_048_000;
-const ARCHIVE_ROOT_DIR = path.resolve(process.cwd(), 'exports_archive');
 
 export function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) {
@@ -490,17 +495,20 @@ export async function streamDirectDatasetExport(params: {
 }
 
 export async function createVoteArchiveBatch(params: {
+  env: AppEnv;
   adminId: string;
   format: ExportFormat;
   batchSizeLimit: number;
   ipHash: string | null;
+  storageDriver?: ArchiveStorageDriver;
 }) {
-  const { adminId, format, batchSizeLimit, ipHash } = params;
+  const { env, adminId, format, batchSizeLimit, ipHash, storageDriver } = params;
+  const driver = createArchiveStorageDriver(env, storageDriver);
 
   const batchObjectId = new mongoose.Types.ObjectId();
   const batchCode = `BATCH-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${batchObjectId.toString().slice(-6).toUpperCase()}`;
 
-  // Claim up to batchSizeLimit unexported active votes atomically by reading sorted IDs.
+  // Claim up to batchSizeLimit unexported active votes sorted by ID.
   const candidateVotes = await Vote.find({
     exportBatchId: null,
     deletedAt: null,
@@ -522,9 +530,15 @@ export async function createVoteArchiveBatch(params: {
   const lastVote = candidateVotes[candidateVotes.length - 1]!;
   const claimedIds = candidateVotes.map((v) => v._id);
 
-  await fsp.mkdir(ARCHIVE_ROOT_DIR, { recursive: true });
   const archiveFilename = `${batchCode}.${format}`;
-  const archiveFilePath = path.join(ARCHIVE_ROOT_DIR, archiveFilename);
+  const tempFilePath = path.join(
+    os.tmpdir(),
+    `ayodhya-${batchCode}-${crypto.randomBytes(6).toString('hex')}.${format}`
+  );
+  const contentType =
+    format === 'csv'
+      ? 'text/csv; charset=utf-8'
+      : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
   const batchDoc = await ExportBatch.create({
     _id: batchObjectId,
@@ -583,7 +597,7 @@ export async function createVoteArchiveBatch(params: {
       },
     };
 
-    const fileStream = fs.createWriteStream(archiveFilePath);
+    const fileStream = fs.createWriteStream(tempFilePath);
     let outputResult: { recordCount: number; checksumSha256: string };
     if (format === 'csv') {
       outputResult = await streamSpecsToCsv([spec], fileStream, false);
@@ -595,31 +609,59 @@ export async function createVoteArchiveBatch(params: {
       outputResult = await streamSpecsToXlsx([spec], fileStream);
     }
 
-    // Verify written file checksum from disk before marking batch verified.
+    // Verify written file checksum from disk before uploading to archive storage.
     const fileHash = crypto.createHash('sha256');
-    for await (const chunk of fs.createReadStream(archiveFilePath)) {
+    for await (const chunk of fs.createReadStream(tempFilePath)) {
       fileHash.update(chunk as Buffer);
     }
     const diskChecksum = fileHash.digest('hex');
 
     const countMatches = outputResult.recordCount === claimedIds.length;
-    const checksumMatches = diskChecksum === outputResult.checksumSha256;
-
-    if (countMatches && checksumMatches) {
-      await Vote.updateMany(
-        { _id: mongoose.trusted({ $in: claimedIds }), exportBatchId: null },
-        { $set: { exportBatchId: batchDoc._id } }
+    const diskChecksumMatches = diskChecksum === outputResult.checksumSha256;
+    if (!countMatches || !diskChecksumMatches) {
+      throw new AppError(
+        'Export verification failed before archive upload (record count or checksum mismatch).',
+        500,
+        'EXPORT_INTEGRITY_MISMATCH'
       );
     }
 
+    const storedLocation = await driver.uploadFile({
+      filename: archiveFilename,
+      filePath: tempFilePath,
+      contentType,
+      sha256Hex: diskChecksum,
+    });
+
+    // Read back from archive storage and confirm SHA-256 matches before marking verified.
+    const storedChecksum = await driver.computeStoredSha256(storedLocation);
+    const storedMatches = storedChecksum === diskChecksum;
+
+    if (!storedMatches) {
+      batchDoc.status = 'failed';
+      batchDoc.verificationStatus = 'mismatch';
+      batchDoc.archiveStatus = 'failed';
+      batchDoc.archiveLocation = storedLocation;
+      batchDoc.errorMessage = 'Uploaded archive SHA-256 checksum mismatch.';
+      await batchDoc.save();
+      throw new AppError(
+        'Archive integrity verification failed after upload.',
+        502,
+        'ARCHIVE_CHECKSUM_MISMATCH'
+      );
+    }
+
+    await Vote.updateMany(
+      { _id: mongoose.trusted({ $in: claimedIds }), exportBatchId: null },
+      { $set: { exportBatchId: batchDoc._id } }
+    );
+
     batchDoc.recordCount = outputResult.recordCount;
-    batchDoc.fileChecksumSha256 = diskChecksum;
+    batchDoc.fileChecksumSha256 = storedChecksum;
     batchDoc.status = 'completed';
-    batchDoc.verificationStatus =
-      countMatches && checksumMatches ? 'verified' : 'mismatch';
-    batchDoc.archiveStatus =
-      countMatches && checksumMatches ? 'archived' : 'failed';
-    batchDoc.archiveLocation = archiveFilename;
+    batchDoc.verificationStatus = 'verified';
+    batchDoc.archiveStatus = 'archived';
+    batchDoc.archiveLocation = storedLocation;
     await batchDoc.save();
 
     await recordAuditLog({
@@ -628,12 +670,13 @@ export async function createVoteArchiveBatch(params: {
       action: 'EXPORT_BATCH_CREATED',
       targetType: 'ExportBatch',
       targetId: batchDoc._id.toString(),
-      outcome: batchDoc.verificationStatus === 'verified' ? 'success' : 'failure',
+      outcome: 'success',
       metadata: {
         batchCode,
         format,
         recordCount: batchDoc.recordCount,
         verificationStatus: batchDoc.verificationStatus,
+        storageMode: driver.mode,
       },
       ipHash,
     });
@@ -642,13 +685,45 @@ export async function createVoteArchiveBatch(params: {
   } catch (err) {
     batchDoc.status = 'failed';
     batchDoc.archiveStatus = 'failed';
+    if (batchDoc.verificationStatus !== 'mismatch') {
+      batchDoc.verificationStatus = 'unverified';
+    }
     batchDoc.errorMessage = err instanceof Error ? err.message.slice(0, 480) : 'Export failed';
     await batchDoc.save();
     throw err;
+  } finally {
+    await fsp.rm(tempFilePath, { force: true }).catch(() => undefined);
   }
 }
 
-export async function verifyArchiveBatchFile(batchId: string) {
+function selectDriverForStoredLocation(
+  env: AppEnv,
+  location: string,
+  overrideDriver?: ArchiveStorageDriver
+): ArchiveStorageDriver {
+  if (overrideDriver) {
+    return overrideDriver;
+  }
+  const driver = createArchiveStorageDriver(env);
+  if (location.startsWith('s3://') && !driver.isDurable) {
+    throw new AppError(
+      'Archive is stored in remote R2/S3 storage, but ARCHIVE_STORAGE_* credentials are not configured on this instance.',
+      503,
+      'ARCHIVE_STORAGE_UNCONFIGURED'
+    );
+  }
+  if (!location.startsWith('s3://') && driver.isDurable) {
+    // Legacy local:// records on an upgraded instance read through local fallback.
+    return createArchiveStorageDriver({ ...env, archiveStorageConfigured: false });
+  }
+  return driver;
+}
+
+export async function verifyArchiveBatchFile(
+  env: AppEnv,
+  batchId: string,
+  overrideDriver?: ArchiveStorageDriver
+) {
   if (!mongoose.isValidObjectId(batchId)) {
     throw new AppError('Invalid export batch ID.', 400, 'INVALID_ID');
   }
@@ -657,22 +732,18 @@ export async function verifyArchiveBatchFile(batchId: string) {
     throw new AppError('Export batch archive not found.', 404, 'BATCH_NOT_FOUND');
   }
 
-  const safeName = path.basename(batch.archiveLocation);
-  const fullPath = path.join(ARCHIVE_ROOT_DIR, safeName);
-  if (!fs.existsSync(fullPath)) {
+  const driver = selectDriverForStoredLocation(env, batch.archiveLocation, overrideDriver);
+  let storedChecksum: string;
+  try {
+    storedChecksum = await driver.computeStoredSha256(batch.archiveLocation);
+  } catch (err) {
     batch.archiveStatus = 'failed';
     batch.verificationStatus = 'mismatch';
     await batch.save();
-    throw new AppError('Archive file missing from local archive storage.', 404, 'ARCHIVE_MISSING');
+    throw err;
   }
 
-  const fileHash = crypto.createHash('sha256');
-  for await (const chunk of fs.createReadStream(fullPath)) {
-    fileHash.update(chunk as Buffer);
-  }
-  const diskChecksum = fileHash.digest('hex');
-
-  const matches = diskChecksum === batch.fileChecksumSha256;
+  const matches = storedChecksum === batch.fileChecksumSha256;
   batch.verificationStatus = matches ? 'verified' : 'mismatch';
   batch.archiveStatus = matches ? 'archived' : 'failed';
   await batch.save();
@@ -686,15 +757,37 @@ export async function verifyArchiveBatchFile(batchId: string) {
   };
 }
 
-export function resolveArchiveFileForDownload(archiveLocation: string): string {
-  const safeName = path.basename(archiveLocation);
-  const fullPath = path.join(ARCHIVE_ROOT_DIR, safeName);
-  if (!fs.existsSync(fullPath)) {
-    throw new AppError(
-      'Archived file is not present on this server instance (ephemeral disk may have reset). Re-run a fresh export.',
-      404,
-      'ARCHIVE_FILE_MISSING'
-    );
+export async function streamArchiveBatchDownload(
+  env: AppEnv,
+  batchId: string,
+  res: Response,
+  overrideDriver?: ArchiveStorageDriver
+): Promise<void> {
+  if (!mongoose.isValidObjectId(batchId)) {
+    throw new AppError('Invalid batch ID.', 400, 'INVALID_ID');
   }
-  return fullPath;
+  const batch = await ExportBatch.findById(batchId).lean();
+  if (!batch || !batch.archiveLocation) {
+    throw new AppError('Export batch not found.', 404, 'BATCH_NOT_FOUND');
+  }
+
+  const driver = selectDriverForStoredLocation(env, batch.archiveLocation, overrideDriver);
+  const readStream = await driver.openReadStream(batch.archiveLocation);
+
+  const filename = `${batch.batchCode}.${batch.format}`;
+  res.setHeader(
+    'Content-Type',
+    batch.format === 'csv'
+      ? 'text/csv; charset=utf-8'
+      : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Cache-Control', 'no-store');
+
+  await new Promise<void>((resolve, reject) => {
+    readStream.on('error', reject);
+    res.on('error', reject);
+    res.on('finish', resolve);
+    readStream.pipe(res);
+  });
 }
