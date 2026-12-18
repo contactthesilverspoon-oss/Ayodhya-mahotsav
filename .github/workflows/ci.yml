@@ -85,7 +85,7 @@ jobs:
         run: npm run typecheck
 
       - name: Run backend tests
-        run: npm test
+        run: npm test -- --no-file-parallelism
 
       - name: Run backend production build
         run: npm run build
